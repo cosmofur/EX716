@@ -69,8 +69,14 @@ worldgen-exgc: worldgen_exgc_viewer.c worldgen_exgc.c worldgen_exgc.h \
 		worldgen_exgc.c ../../lib/exgc/exgc_canvas.c ../../lib/mapmaker/worldgen.c ../../lib/mapmaker/mapmath.c \
 		../../exgc_device.c ../../exgc_sixel.c
 
-worldgen-explorer: worldgen-exgc
-	ln -sf worldgen-exgc worldgen-explorer
+worldgen-explorer: worldgen_exgc_viewer.c worldgen_exgc.c worldgen_exgc.h \
+	worldgen_sprite_data.h ../../lib/mapmaker/worldgen.c ../../lib/mapmaker/mapmath.c \
+	../../exgc_device.c ../../exgc_sixel.c ../../lib/exgc/exgc_canvas.c
+	rm -f $@
+	$(CC) $(filter-out -std=c89,$(CFLAGS)) -std=c99 -DWORLDGEN_EXPLORER_DEFAULT=1 \
+		$(INCLUDES) -I../.. -o $@ worldgen_exgc_viewer.c worldgen_exgc.c \
+		../../lib/exgc/exgc_canvas.c ../../lib/mapmaker/worldgen.c \
+		../../lib/mapmaker/mapmath.c ../../exgc_device.c ../../exgc_sixel.c
 
 worldgen_sprite_data.h: sprites/generate_placeholder_sprites.py \
 	sprites/Tiles/tile_0042.png sprites/Tiles/tile_0045.png \

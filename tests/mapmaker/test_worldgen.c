@@ -25,12 +25,14 @@ int main(void)
     unsigned int mountains;
     unsigned int highlands;
     WorldGenCell cell;
+    WorldGenElevation elevation;
 
     if (!check(WorldGenMapInitialize(&map, 1234UL, WORLDGEN_PROFILE_EARTHLIKE,
                                      0U, 1000U, -64000L, -64000L),
                "128 by 128 working map setup")) return 1;
-    if (!check(map.cells[0] == WORLDGEN_SURFACE_NONE &&
-               map.cells[WORLDGEN_MAP_CELLS - 1U] == WORLDGEN_SURFACE_NONE,
+    if (!check(map.cells[0] == WORLDGEN_ELEVATION_UNSET &&
+               map.cells[WORLDGEN_MAP_CELLS - 1U] ==
+                   WORLDGEN_ELEVATION_UNSET,
                "working map clears every cell")) return 1;
     if (!check(WorldGenGlobeInitialize(&globe, storage,
                                        WORLDGEN_GLOBE_MAX_CELLS, 0x12345678UL,
@@ -39,11 +41,13 @@ int main(void)
                                        WORLDGEN_GLOBE_MAX_CELLS, 0x12345678UL,
                                        WORLDGEN_PROFILE_EARTHLIKE),
                "globe setup")) return 1;
-    if (!check(WorldGenGlobeRowWidth(&globe, 0U) == WORLDGEN_GLOBE_POLAR_WIDTH &&
-               WorldGenGlobeRowWidth(&globe, 31U) == WORLDGEN_GLOBE_EQUATOR_WIDTH &&
-               WorldGenGlobeRowWidth(&globe, 63U) == WORLDGEN_GLOBE_POLAR_WIDTH &&
-               globe.cell_count == WORLDGEN_GLOBE_MIN_STORAGE_CELLS,
-               "latitude-aware globe geometry")) return 1;
+    if (!check(WorldGenGlobeRowWidth(&globe, 0U) == WORLDGEN_MAP_WIDTH &&
+               WorldGenGlobeRowWidth(&globe, WORLDGEN_GLOBE_ROWS / 2U) ==
+                   WORLDGEN_MAP_WIDTH &&
+               WorldGenGlobeRowWidth(&globe, WORLDGEN_GLOBE_ROWS - 1U) ==
+                   WORLDGEN_MAP_WIDTH &&
+               globe.cell_count == WORLDGEN_MAP_CELLS,
+               "128 by 128 overview geometry")) return 1;
     if (!check(WorldGenGlobeEstablishSeaLevel(&globe, -2) &&
                WorldGenGlobeGenerateContinents(&globe, 4U) &&
                WorldGenGlobeEstablishSeaLevel(&repeated, -2) &&
@@ -85,13 +89,14 @@ int main(void)
                WorldGenMapInitialize(&tile_repeat, 0x12345678UL,
                                      WORLDGEN_PROFILE_EARTHLIKE,
                                      WORLDGEN_LEVEL_SITE,
-                                     WORLDGEN_SITE_METERS_PER_CELL,
+                                     WORLDGEN_WORLD_METERS_PER_CELL,
                                      6000000L, -1200000L) &&
                WorldGenGenerateTile(&tile, &globe) &&
                WorldGenGenerateTile(&tile_repeat, &globe),
-               "world and site tile generation")) return 1;
-    if (!check(WorldGenMapGetCell(&tile, 0U, 0U, &cell) &&
-               !WorldGenMapGetCell(&tile, WORLDGEN_MAP_WIDTH, 0U, &cell) &&
+               "world and repeated tile generation")) return 1;
+    if (!check(WorldGenMapGetCell(&tile, 0U, 0U, &elevation) &&
+               !WorldGenMapGetCell(&tile, WORLDGEN_MAP_WIDTH, 0U,
+                                   &elevation) &&
                tile.cells[0] == tile_repeat.cells[0],
                "coordinate-stable tile sampling")) return 1;
     puts("worldgen phase 1/2/3 tests passed");

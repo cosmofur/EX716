@@ -8,19 +8,20 @@
  */
 
 typedef unsigned short WorldGenCell;
+typedef short WorldGenElevation;
+
+#define WORLDGEN_ELEVATION_UNSET ((WorldGenElevation)-32768)
 
 #define WORLDGEN_MAP_WIDTH 128U
 #define WORLDGEN_MAP_HEIGHT 128U
 #define WORLDGEN_MAP_CELLS (WORLDGEN_MAP_WIDTH * WORLDGEN_MAP_HEIGHT)
 
-#define WORLDGEN_GLOBE_ROWS 64U
+#define WORLDGEN_GLOBE_ROWS 128U
 #define WORLDGEN_GLOBE_EQUATOR_WIDTH 128U
-#define WORLDGEN_GLOBE_POLAR_WIDTH 32U
-/* Enough words for a rectangular 128 by 64 caller buffer.  Active rows use
- * fewer cells and `cell_count` states exactly how many are used. */
+/* The overview uses the same 128 by 128 word grid as every generated map. */
 #define WORLDGEN_GLOBE_MAX_CELLS \
     (WORLDGEN_GLOBE_ROWS * WORLDGEN_GLOBE_EQUATOR_WIDTH)
-#define WORLDGEN_GLOBE_MIN_STORAGE_CELLS 5960U
+#define WORLDGEN_GLOBE_MIN_STORAGE_CELLS WORLDGEN_GLOBE_MAX_CELLS
 
 #define WORLDGEN_CELL_VALUE_MASK 0x00ffU
 #define WORLDGEN_CELL_SURFACE_MASK 0x0f00U
@@ -65,7 +66,8 @@ typedef struct WorldGenMap {
     long origin_y_meters;
     long origin_x_half_meters;
     long origin_y_half_meters;
-    WorldGenCell cells[WORLDGEN_MAP_CELLS];
+    /* One signed 16-bit elevation in metres per cell. Sea level is zero. */
+    WorldGenElevation cells[WORLDGEN_MAP_CELLS];
 } WorldGenMap;
 
 typedef struct WorldGenGlobe {
@@ -125,22 +127,21 @@ int WorldGenMapInitializeHalfMeter(WorldGenMap *map, unsigned long seed,
                                    long origin_x_half_meters,
                                    long origin_y_half_meters);
 
-/* Set up a 64-row globe.  `storage` is caller-owned and must have room for
- * WORLDGEN_GLOBE_MIN_STORAGE_CELLS active cells. */
+/* Set up the 128 by 128 overview grid. `storage` is caller-owned and must
+ * have room for WORLDGEN_GLOBE_MIN_STORAGE_CELLS words. */
 int WorldGenGlobeInitialize(WorldGenGlobe *globe, WorldGenCell *storage,
                             unsigned short capacity, unsigned long seed,
                             unsigned short profile);
 
-/* Phase 1.  `sea_level` is a signed contour adjustment (-32 to 32). */
+/* Phase 1. `sea_level` is an elevation in metres, normally zero. */
 int WorldGenGlobeEstablishSeaLevel(WorldGenGlobe *globe, int sea_level);
 
-/* Phase 2.  Form 1..8 continent silhouettes from stable irregular fields.
- * It resets the coarse surface classification but preserves the sea level. */
+/* Phase 2. Sample the broad, seeded elevation field and classify sea/land. */
 int WorldGenGlobeGenerateContinents(WorldGenGlobe *globe,
                                     unsigned char continent_count);
 
-/* Phase 3.  Lay one or two seeded, wandering mountain spines across each
- * continent and spread their uplift through irregular weathered foothills. */
+/* Phase 3. Add the elevation bands visible at globe resolution and classify
+ * plains, highlands, and mountains from altitude. */
 int WorldGenGlobeGenerateRelief(WorldGenGlobe *globe);
 
 int WorldGenHydrologyInitialize(WorldGenHydrology *hydrology,
@@ -151,14 +152,13 @@ int WorldGenHydrologyInitialize(WorldGenHydrology *hydrology,
 int WorldGenGenerateHydrology(WorldGenHydrology *hydrology,
                               const WorldGenGlobe *globe);
 
-/* Generate a 128 by 128 view at the map's physical origin and scale.  The
- * same seed/globe/profile/origin/scale always recreates the same tile.  The
- * initial implementation refines globe land and relief; later water, biome,
- * settlement, city, and dungeon passes attach to this stable entry point. */
+/* Generate a 128 by 128 signed-elevation field at the map's physical origin
+ * and scale. Coarser noise bands persist while finer bands appear as cell
+ * size falls. Repeated and adjacent tiles are stable in world coordinates. */
 int WorldGenGenerateTile(WorldGenMap *map, const WorldGenGlobe *globe);
 
 int WorldGenMapGetCell(const WorldGenMap *map, unsigned int x,
-                       unsigned int y, WorldGenCell *cell);
+                       unsigned int y, WorldGenElevation *elevation);
 
 unsigned int WorldGenGlobeRowWidth(const WorldGenGlobe *globe,
                                    unsigned int row);

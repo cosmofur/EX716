@@ -108,16 +108,20 @@ make worldgen-explorer
 ./worldgen-explorer --seed 12345
 ```
 
+`worldgen-explorer` is built as a separate interactive executable. The
+`worldgen-exgc` still-frame viewer remains non-interactive by default; pass
+`--interactive` to launch its interactive globe view.
+
 Use `W`, `A`, `S`, and `D` to pan, `+`/`=` to zoom in, `-` to zoom out,
-and `Q` to quit. Zoom changes by about 1.5x per key. The globe remains visible
-through the intermediate zooms; at roughly 30 km per cell, the explorer
-switches to a newly generated 128x128 tile centered on the same location.
-Further zooms regenerate that tile at finer scales, passing through about
-3 km, 300 m, 30 m, 1 m, and 0.5 m per cell. The status labels the current band
-from geography through region, city, street, building, and sprite scale; those
-labels describe resolution, not generated content. Longitude wraps and
-latitude stops at the poles. This establishes the location and scale handoff
-for later regional, city, and dungeon map generation.
+and `Q` to quit. Each zoom step halves the cell size. The explorer switches
+from the globe to a 128x128 elevation tile on the first zoom step; later steps
+regenerate the tile at finer scales. Each map word is signed elevation in
+metres, with sea level at zero. Integer Perlin noise supplies the broad
+continental elevation and progressively reveals shorter wavelength relief
+and coastline detail as the cell size shrinks. Tile colors stretch across the
+visible land elevation range, so local relief remains visible at every scale.
+The status labels describe resolution bands, not generated city or building
+content. Longitude wraps and latitude stops at the poles.
 
 The interactive explorer builds a deterministic, world-coordinate river
 network once per session from selected mountain and highland cells. Paths favor
