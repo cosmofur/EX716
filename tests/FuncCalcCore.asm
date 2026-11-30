@@ -1,4 +1,3 @@
-L softstack.ld
 L heapmgr.ld
 L string.ld
 L lmath.ld
@@ -79,6 +78,25 @@ L lmath.ld
 # FCBuiltinGetKeyParsed(argcount):void "Returns one key; an optional numeric flag controls waiting."
 # FCBuiltinTTYRawParsed(argcount):void "Enables persistent raw, no-echo terminal input mode."
 # FCBuiltinTTYCookedParsed(argcount):void "Restores cooked, echoing terminal input mode."
+# FCBuiltinGfxInitParsed(argcount):void "Enables graphics and selects a back page."
+# FCBuiltinGfxClearParsed(argcount):void "Clears the active draw page to a palette index."
+# FCBuiltinPixelParsed(argcount):void "Draws one palette-indexed pixel."
+# FCBuiltinLineParsed(argcount):void "Draws a line between two pixel coordinates."
+# FCBuiltinRectParsed(argcount):void "Draws an outline rectangle."
+# FCBuiltinPaletteParsed(argcount):void "Sets one RGB555+transparency palette entry."
+# FCBuiltinGfxFlipParsed(argcount):void "Requests a VBlank page flip and waits for it."
+# FCBuiltinSpriteDefParsed(argcount):void "Packs hex pixel text into an EXGC pattern slot."
+# FCBuiltinSpriteSetParsed(argcount):void "Sets a fixed sprite slot and makes it visible."
+# FCBuiltinSpriteMoveParsed(argcount):void "Moves a fixed EXGC sprite slot."
+# FCBuiltinSpriteHideParsed(argcount):void "Hides a fixed EXGC sprite slot."
+# FCBuiltinSpriteFrameParsed(argcount):void "Changes a sprite's pattern slot."
+# FCBuiltinSpriteAttrParsed(argcount):void "Sets visibility, flips, and rotation."
+# FCBuiltinSpriteSizeParsed(argcount):void "Selects global 8x8 or 16x16 pattern size."
+# FCBuiltinSpriteMagnifyParsed(argcount):void "Selects global 1x or 2x magnification."
+# FCGraphicsArgValid(type,low,high,max):[valid] "Validates a nonnegative graphics integer."
+# FCGraphicsPixelRaw(x,y,color):void "Writes one packed framebuffer pixel; ES must be FC."
+# FCGraphicsClearRaw(color):void "Fills the selected framebuffer page; ES must be FC."
+# FCGraphicsLineRaw(x1,y1,x2,y2,color):void "Draws an inclusive Bresenham line; ES must be FC."
 # FCBuiltinIfLazy(argptr,closeptr):void "Evaluates lazy IF(condition,true,false)."
 # FCBuiltinBlockLazy(argptr,closeptr):void "Executes a current-frame semicolon statement block."
 # FCBuiltinWhileLazy(argptr,closeptr):void "Repeats a statement block while its numeric test is true."
@@ -227,6 +245,14 @@ L lmath.ld
 ::FCBreakDepth 0
 ::FCContinueFlag 0
 ::FCKeyInput 0
+::FCGraphicsReady 0
+::FCGraphicsDrawPage 0
+::FCGraphicsSavedES 0
+# FuncCalc has local scopes with more than the common 20 scratch slots.
+::Var21 0
+::Var22 0
+::Var23 0
+::Var24 0
 ::PrintBuff "00000000000\0"
 ::FcPrompt "FC> \0"
 ::FcContPrompt "... \0"
@@ -267,6 +293,21 @@ L lmath.ld
 ::KwGetKey "GETKEY\0"
 ::KwTTYRaw "TTYRAW\0"
 ::KwTTYCooked "TTYCOOKED\0"
+::KwGfxInit "GFXINIT\0"
+::KwGfxClear "GCLEAR\0"
+::KwPixel "PIXEL\0"
+::KwLine "LINE\0"
+::KwRect "RECT\0"
+::KwPalette "PALETTE\0"
+::KwGfxFlip "GFXFLIP\0"
+::KwSpriteSize "SPRITESIZE\0"
+::KwSpriteDef "SPRITEDEF\0"
+::KwSpriteSet "SPRITESET\0"
+::KwSpriteMove "SPRITEMOVE\0"
+::KwSpriteHide "SPRITEHIDE\0"
+::KwSpriteFrame "SPRITEFRAME\0"
+::KwSpriteAttr "SPRITEATTR\0"
+::KwSpriteMagnify "SPRITEMAGNIFY\0"
 ::KwComment "COMMENT\0"
 ::KwIf "IF\0"
 ::KwBlock "BLOCK\0"
@@ -309,6 +350,13 @@ ENDBLOCK
 :FCBreakDepth 0
 :FCContinueFlag 0
 :FCKeyInput 0
+:FCGraphicsReady 0
+:FCGraphicsDrawPage 0
+:FCGraphicsSavedES 0
+:Var21 0
+:Var22 0
+:Var23 0
+:Var24 0
 :PrintBuff "00000000000\0"
 :FcPrompt "FC> \0"
 :FcContPrompt "... \0"
@@ -349,6 +397,21 @@ ENDBLOCK
 :KwGetKey "GETKEY\0"
 :KwTTYRaw "TTYRAW\0"
 :KwTTYCooked "TTYCOOKED\0"
+:KwGfxInit "GFXINIT\0"
+:KwGfxClear "GCLEAR\0"
+:KwPixel "PIXEL\0"
+:KwLine "LINE\0"
+:KwRect "RECT\0"
+:KwPalette "PALETTE\0"
+:KwGfxFlip "GFXFLIP\0"
+:KwSpriteSize "SPRITESIZE\0"
+:KwSpriteDef "SPRITEDEF\0"
+:KwSpriteSet "SPRITESET\0"
+:KwSpriteMove "SPRITEMOVE\0"
+:KwSpriteHide "SPRITEHIDE\0"
+:KwSpriteFrame "SPRITEFRAME\0"
+:KwSpriteAttr "SPRITEATTR\0"
+:KwSpriteMagnify "SPRITEMAGNIFY\0"
 :KwComment "COMMENT\0"
 :KwIf "IF\0"
 :KwBlock "BLOCK\0"
@@ -362,7 +425,11 @@ ENDBLOCK
 :KwBreak "BREAK\0"
 :KwContinue "CONTINUE\0"
 ENDBLOCK
-:Main . Main
+# Keep FuncCalc's large runtime out of the CS0 autobank veneer area. The
+# imported core libraries already occupy CS0 and application data uses DS1;
+# start the application in CS2 to keep code and data in separate banks.
+.CODE 2
+:Main .ENTRY Main
 @FC_TARGET_ENTER
 @CALL FCInit
 @PRTS MsgIntro @PRTNL
@@ -388,10 +455,6 @@ ENDBLOCK
 @FC_TARGET_HEAP_INIT
 @CALL HeapDefineMemory
 @POPI MainHeapID
-@PUSHI MainHeapID @PUSH 0x600
-@CALL HeapNewObject @IF_ULT_A 100 @PRTLN "Heap stack failed" @END @ENDIF
-@DUP @ADD 0x600 @SWP
-@CALL SetSSStack
 @PUSHI MainHeapID @PUSH 246
 @CALL HeapNewObject @IF_ULT_A 100 @PRTLN "Heap vars failed" @END @ENDIF
 @POPI VarTablePtr
@@ -459,16 +522,64 @@ ENDBLOCK
 @ELSE
    @POPNULL
 @ENDIF
-@Call(VA) strcmp cmdcopy KwQuit
-@IF_ZERO
-   @POPNULL @MA2V 1 QuitFlag @JMP FCHandleDone
+@PUSHII cmdcopy @AND 0xff
+@IF_EQ_A "Q\0"
+   @POPNULL
+   @PUSHI cmdcopy @ADD 1 @PUSHS @AND 0xff
+   @IF_EQ_A "U\0"
+      @POPNULL
+      @PUSHI cmdcopy @ADD 2 @PUSHS @AND 0xff
+      @IF_EQ_A "I\0"
+         @POPNULL
+         @PUSHI cmdcopy @ADD 3 @PUSHS @AND 0xff
+         @IF_EQ_A "T\0"
+            @POPNULL
+            @PUSHI cmdcopy @ADD 4 @PUSHS @AND 0xff
+            @IF_ZERO
+               @POPNULL @MA2V 1 QuitFlag @JMP FCHandleDone
+            @ENDIF
+            @POPNULL
+         @ELSE
+            @POPNULL
+         @ENDIF
+      @ELSE
+         @POPNULL
+      @ENDIF
+   @ELSE
+      @POPNULL
+   @ENDIF
+@ELSE
+   @POPNULL
 @ENDIF
-@POPNULL
-@Call(VA) strcmp cmdcopy KwExit
-@IF_ZERO
-   @POPNULL @MA2V 1 QuitFlag @JMP FCHandleDone
+@PUSHII cmdcopy @AND 0xff
+@IF_EQ_A "E\0"
+   @POPNULL
+   @PUSHI cmdcopy @ADD 1 @PUSHS @AND 0xff
+   @IF_EQ_A "X\0"
+      @POPNULL
+      @PUSHI cmdcopy @ADD 2 @PUSHS @AND 0xff
+      @IF_EQ_A "I\0"
+         @POPNULL
+         @PUSHI cmdcopy @ADD 3 @PUSHS @AND 0xff
+         @IF_EQ_A "T\0"
+            @POPNULL
+            @PUSHI cmdcopy @ADD 4 @PUSHS @AND 0xff
+            @IF_ZERO
+               @POPNULL @MA2V 1 QuitFlag @JMP FCHandleDone
+            @ENDIF
+            @POPNULL
+         @ELSE
+            @POPNULL
+         @ENDIF
+      @ELSE
+         @POPNULL
+      @ENDIF
+   @ELSE
+      @POPNULL
+   @ENDIF
+@ELSE
+   @POPNULL
 @ENDIF
-@POPNULL
 @Call(VA) strcmp cmdcopy KwHelp
 @IF_ZERO
    @POPNULL @CALL FCHelpStatement @JMP FCHandleDone
@@ -605,6 +716,13 @@ ENDBLOCK
 @PRTLN "  INPUT([prompt]), INPUTINT([prompt])"
 @PRTLN "  GETKEY([wait])"
 @PRTLN "  TTYRAW(), TTYCOOKED()"
+@PRTLN "  GFXINIT(), GCLEAR(color), PIXEL(x,y,color)"
+@PRTLN "  LINE(x1,y1,x2,y2,color), RECT(x,y,w,h,color)"
+@PRTLN "  PALETTE(index,rgb555), GFXFLIP()"
+@PRTLN "  SPRITESIZE(8|16), SPRITEDEF(pattern,hexPixels)"
+@PRTLN "  SPRITESET(slot,pattern,x,y), SPRITEMOVE(slot,x,y)"
+@PRTLN "  SPRITEHIDE(slot), SPRITEFRAME(slot,pattern), SPRITEATTR(slot,flags)"
+@PRTLN "  SPRITEMAGNIFY(1|2)"
 @PRTLN "  COMMENT(str[,args])"
 @PRTLN "  HELP"
 @PRTLN "  QUIT"
@@ -3697,6 +3815,126 @@ ENDBLOCK
    @JMP FCDispatchBuiltinParsedDone
 @ENDIF
 @POPNULL
+@Call(VA) strcmp name KwGfxInit
+@IF_ZERO
+   @POPNULL
+   @CALL FCBuiltinGfxInitParsed
+   @MA2V 1 result
+   @JMP FCDispatchBuiltinParsedDone
+@ENDIF
+@POPNULL
+@Call(VA) strcmp name KwGfxClear
+@IF_ZERO
+   @POPNULL
+   @CALL FCBuiltinGfxClearParsed
+   @MA2V 1 result
+   @JMP FCDispatchBuiltinParsedDone
+@ENDIF
+@POPNULL
+@Call(VA) strcmp name KwPixel
+@IF_ZERO
+   @POPNULL
+   @CALL FCBuiltinPixelParsed
+   @MA2V 1 result
+   @JMP FCDispatchBuiltinParsedDone
+@ENDIF
+@POPNULL
+@Call(VA) strcmp name KwLine
+@IF_ZERO
+   @POPNULL
+   @CALL FCBuiltinLineParsed
+   @MA2V 1 result
+   @JMP FCDispatchBuiltinParsedDone
+@ENDIF
+@POPNULL
+@Call(VA) strcmp name KwRect
+@IF_ZERO
+   @POPNULL
+   @CALL FCBuiltinRectParsed
+   @MA2V 1 result
+   @JMP FCDispatchBuiltinParsedDone
+@ENDIF
+@POPNULL
+@Call(VA) strcmp name KwPalette
+@IF_ZERO
+   @POPNULL
+   @CALL FCBuiltinPaletteParsed
+   @MA2V 1 result
+   @JMP FCDispatchBuiltinParsedDone
+@ENDIF
+@POPNULL
+@Call(VA) strcmp name KwGfxFlip
+@IF_ZERO
+   @POPNULL
+   @CALL FCBuiltinGfxFlipParsed
+   @MA2V 1 result
+   @JMP FCDispatchBuiltinParsedDone
+@ENDIF
+@POPNULL
+@Call(VA) strcmp name KwSpriteSize
+@IF_ZERO
+   @POPNULL
+   @CALL FCBuiltinSpriteSizeParsed
+   @MA2V 1 result
+   @JMP FCDispatchBuiltinParsedDone
+@ENDIF
+@POPNULL
+@Call(VA) strcmp name KwSpriteDef
+@IF_ZERO
+   @POPNULL
+   @CALL FCBuiltinSpriteDefParsed
+   @MA2V 1 result
+   @JMP FCDispatchBuiltinParsedDone
+@ENDIF
+@POPNULL
+@Call(VA) strcmp name KwSpriteSet
+@IF_ZERO
+   @POPNULL
+   @CALL FCBuiltinSpriteSetParsed
+   @MA2V 1 result
+   @JMP FCDispatchBuiltinParsedDone
+@ENDIF
+@POPNULL
+@Call(VA) strcmp name KwSpriteMove
+@IF_ZERO
+   @POPNULL
+   @CALL FCBuiltinSpriteMoveParsed
+   @MA2V 1 result
+   @JMP FCDispatchBuiltinParsedDone
+@ENDIF
+@POPNULL
+@Call(VA) strcmp name KwSpriteHide
+@IF_ZERO
+   @POPNULL
+   @CALL FCBuiltinSpriteHideParsed
+   @MA2V 1 result
+   @JMP FCDispatchBuiltinParsedDone
+@ENDIF
+@POPNULL
+@Call(VA) strcmp name KwSpriteFrame
+@IF_ZERO
+   @POPNULL
+   @CALL FCBuiltinSpriteFrameParsed
+   @MA2V 1 result
+   @JMP FCDispatchBuiltinParsedDone
+@ENDIF
+@POPNULL
+@Call(VA) strcmp name KwSpriteAttr
+@IF_ZERO
+   @POPNULL
+   @CALL FCBuiltinSpriteAttrParsed
+   @MA2V 1 result
+   @JMP FCDispatchBuiltinParsedDone
+@ENDIF
+@POPNULL
+@Call(VA) strcmp name KwSpriteMagnify
+@IF_ZERO
+   @POPNULL
+   @CALL FCBuiltinSpriteMagnifyParsed
+   @MA2V 1 result
+   @JMP FCDispatchBuiltinParsedDone
+@ENDIF
+@POPNULL
 @Call(VA) strcmp name KwComment
 @IF_ZERO
    @POPNULL
@@ -4463,6 +4701,1250 @@ ENDBLOCK
 @POPRETURN
 @RET
 
+# Graphics primitives use ES=FC only for the duration of a device operation.
+M FCG_MUL120I @PUSHI %1 @SHLN 3 @DUP @SHLN 4 @SWP @SUBS
+
+:FCGraphicsEnter
+@SGET SegES @POPI FCGraphicsSavedES
+@PUSH 0xfc @SSET SegES
+@RET
+
+:FCGraphicsLeave
+@PUSHI FCGraphicsSavedES @SSET SegES
+@RET
+
+# ArgValid(type,low,high,max) accepts a nonnegative integer <= max.
+:FCGraphicsArgValid
+@PUSHRETURN
+@Locals
+   @Local typev
+   @Local low
+   @Local high
+   @Local max
+   @POPI4 max high low typev
+   @PUSHI typev
+   @IF_EQ_A FC_TYPE_I32
+      @POPNULL
+      @PUSHI high
+      @IF_ZERO
+         @POPNULL
+         @PUSHI low
+         @IF_ULE_V max
+            @POPNULL
+            @PUSH 1
+         @ELSE
+            @POPNULL
+            @PUSH 0
+         @ENDIF
+      @ELSE
+         @POPNULL
+         @PUSH 0
+      @ENDIF
+   @ELSE
+      @POPNULL
+      @PUSH 0
+   @ENDIF
+@EndLocals
+@POPRETURN
+@RET
+
+# PixelRaw(x,y,color), caller has already checked bounds and selected ES=FC.
+:FCGraphicsPixelRaw
+@PUSHRETURN
+@Locals
+   @Local x
+   @Local y
+   @Local color
+   @Local address
+   @Local packed
+   @POPI3 color y x
+   @FCG_MUL120I y
+   @PUSHI x @SHRN 1 @ADDS
+   @ADDI FCGraphicsDrawPage
+   @POPI address
+   @PUSHI address @ESO @PUSHS @POPI packed
+   @PUSHI x @AND 1
+   @IF_ZERO
+      @POPNULL
+      @PUSH 0xff0f @ANDI packed
+      @PUSHI color @AND 0x000f @SHLN 4 @ORS
+   @ELSE
+      @POPNULL
+      @PUSH 0xfff0 @ANDI packed
+      @PUSHI color @AND 0x000f @ORS
+   @ENDIF
+   @PUSHI address @ESO @POPS
+@EndLocals
+@POPRETURN
+@RET
+
+# ClearRaw(color), caller has already selected ES=FC.
+:FCGraphicsClearRaw
+@PUSHRETURN
+@Locals
+   @Local color
+   @Local pattern
+   @Local index
+   @Local address
+   @POPI color
+   @PUSHI color @DUP @SHLN 4 @ORS @DUP @SHLN 8 @ORS @POPI pattern
+   @MA2V FCGraphicsDrawPage address
+   @ForIA2B index 0 0x2d00
+      @PUSHI pattern @PUSHI address @ESO @POPS
+      @INC2I address
+   @Next index
+@EndLocals
+@POPRETURN
+@RET
+
+# LineRaw(x1,y1,x2,y2,color): integer Bresenham, inclusive endpoints.
+:FCGraphicsLineRaw
+@PUSHRETURN
+@Locals
+   @Local x1
+   @Local y1
+   @Local x2
+   @Local y2
+   @Local color
+   @Local cx
+   @Local cy
+   @Local dx
+   @Local dy
+   @Local sx
+   @Local sy
+   @Local err
+   @Local e2
+   @POPI5 color y2 x2 y1 x1
+   @MV2V x1 cx
+   @MV2V y1 cy
+   @PUSHI x2 @SUBI x1 @POPI dx
+   @MA2V 1 sx
+   @PUSHI dx
+   @IF_NEG
+      @POPNULL
+      @PUSH 0 @SUBI dx @POPI dx
+      @MA2V -1 sx
+   @ELSE
+      @POPNULL
+   @ENDIF
+   @PUSHI y2 @SUBI y1 @POPI dy
+   @MA2V 1 sy
+   @PUSHI dy
+   @IF_NEG
+      @POPNULL
+      @PUSH 0 @SUBI dy @POPI dy
+      @MA2V -1 sy
+   @ELSE
+      @POPNULL
+   @ENDIF
+   @PUSH 0 @SUBI dy @POPI dy
+   @PUSHI dx @ADDI dy @POPI err
+   :FCGraphicsLineLoop
+   @Call(VVV) FCGraphicsPixelRaw cx cy color
+   @PUSHI cx
+   @IF_EQ_V x2
+      @POPNULL
+      @PUSHI cy
+      @IF_EQ_V y2
+         @POPNULL
+         @JMP FCGraphicsLineDone
+      @ELSE
+         @POPNULL
+      @ENDIF
+   @ELSE
+      @POPNULL
+   @ENDIF
+   @PUSHI err @SHLN 1 @POPI e2
+   @PUSHI e2
+   @IF_GE_V dy
+      @POPNULL
+      @PUSHI err @ADDI dy @POPI err
+      @PUSHI cx @ADDI sx @POPI cx
+   @ELSE
+      @POPNULL
+   @ENDIF
+   @PUSHI e2
+   @IF_LE_V dx
+      @POPNULL
+      @PUSHI err @ADDI dx @POPI err
+      @PUSHI cy @ADDI sy @POPI cy
+   @ELSE
+      @POPNULL
+   @ENDIF
+   @JMP FCGraphicsLineLoop
+   :FCGraphicsLineDone
+@EndLocals
+@POPRETURN
+@RET
+
+:FCBuiltinGfxInitParsed
+@PUSHRETURN
+@Locals
+   @Local count
+@POPI count
+@PUSHI count
+@IF_ZERO
+   @POPNULL
+   @CALL FCGraphicsEnter
+   @PUSH 0 @PUSH 0xf802 @ESO @POPS
+   @PUSH 0x0040 @PUSH 0xf804 @ESO @POPS
+   @MA2V 0x5a00 FCGraphicsDrawPage
+   @MA2V 1 FCGraphicsReady
+   @CALL FCGraphicsLeave
+@ELSE
+   @POPNULL
+   @PRTLN "ERR GFXINIT expects no args"
+   @Call(V) FCDiscardArgs count
+@ENDIF
+@MA2V FC_TYPE_EMPTY EvalType
+@EndLocals
+@POPRETURN
+@RET
+
+:FCBuiltinGfxClearParsed
+@PUSHRETURN
+@Locals
+   @Local count
+   @Local typev
+   @Local low
+   @Local high
+   @Local flags
+   @Local valid
+@POPI count
+@PUSHI count
+@IF_NEQ_A 1
+   @POPNULL
+   @PRTLN "ERR GCLEAR expects one color index"
+   @Call(V) FCDiscardArgs count
+   @JMP FCBuiltinGfxClearDone
+@ENDIF
+@POPNULL
+@POPI4 flags high low typev
+@Call(VVVA) FCGraphicsArgValid typev low high 15 @POPI valid
+@PUSHI valid
+@IF_NOTZERO
+   @POPNULL
+   @PUSHI FCGraphicsReady
+   @IF_NOTZERO
+      @POPNULL
+      @CALL FCGraphicsEnter
+      @PUSHI low @CALL FCGraphicsClearRaw
+      @CALL FCGraphicsLeave
+   @ELSE
+      @POPNULL
+      @PRTLN "ERR call GFXINIT first"
+   @ENDIF
+@ELSE
+   @POPNULL
+   @PRTLN "ERR GCLEAR expects color 0..15"
+@ENDIF
+@PUSHI typev @PUSHI low @PUSHI high @PUSHI flags @CALL FCReleaseArg
+:FCBuiltinGfxClearDone
+@MA2V FC_TYPE_EMPTY EvalType
+@EndLocals
+@POPRETURN
+@RET
+
+:FCBuiltinPixelParsed
+@PUSHRETURN
+@Locals
+   @Local count
+   @Local type3
+   @Local low3
+   @Local high3
+   @Local flags3
+   @Local type2
+   @Local low2
+   @Local high2
+   @Local flags2
+   @Local type1
+   @Local low1
+   @Local high1
+   @Local flags1
+   @Local valid
+@POPI count
+@PUSHI count
+@IF_NEQ_A 3
+   @POPNULL
+   @PRTLN "ERR PIXEL expects x,y,color"
+   @Call(V) FCDiscardArgs count
+   @JMP FCBuiltinPixelDone
+@ENDIF
+@POPNULL
+@POPI4 flags3 high3 low3 type3
+@POPI4 flags2 high2 low2 type2
+@POPI4 flags1 high1 low1 type1
+@MA2V 1 valid
+@Call(VVVA) FCGraphicsArgValid type1 low1 high1 239 @POPI valid
+@PUSHI valid @IF_ZERO @POPNULL @JMP FCBuiltinPixelBadArgs @ELSE @POPNULL @ENDIF
+@Call(VVVA) FCGraphicsArgValid type2 low2 high2 191 @POPI valid
+@PUSHI valid @IF_ZERO @POPNULL @JMP FCBuiltinPixelBadArgs @ELSE @POPNULL @ENDIF
+@Call(VVVA) FCGraphicsArgValid type3 low3 high3 15 @POPI valid
+@PUSHI valid
+@IF_ZERO
+   @POPNULL
+   :FCBuiltinPixelBadArgs
+   @PRTLN "ERR PIXEL expects x 0..239, y 0..191, color 0..15"
+@ELSE
+   @POPNULL
+   @PUSHI FCGraphicsReady
+   @IF_NOTZERO
+      @POPNULL
+      @CALL FCGraphicsEnter
+      @Call(VVV) FCGraphicsPixelRaw low1 low2 low3
+      @CALL FCGraphicsLeave
+   @ELSE
+      @POPNULL
+      @PRTLN "ERR call GFXINIT first"
+   @ENDIF
+@ENDIF
+@PUSHI type3 @PUSHI low3 @PUSHI high3 @PUSHI flags3 @CALL FCReleaseArg
+@PUSHI type2 @PUSHI low2 @PUSHI high2 @PUSHI flags2 @CALL FCReleaseArg
+@PUSHI type1 @PUSHI low1 @PUSHI high1 @PUSHI flags1 @CALL FCReleaseArg
+:FCBuiltinPixelDone
+@MA2V FC_TYPE_EMPTY EvalType
+@EndLocals
+@POPRETURN
+@RET
+
+:FCBuiltinLineParsed
+@PUSHRETURN
+@Locals
+   @Local count
+   @Local type5
+   @Local low5
+   @Local high5
+   @Local flags5
+   @Local type4
+   @Local low4
+   @Local high4
+   @Local flags4
+   @Local type3
+   @Local low3
+   @Local high3
+   @Local flags3
+   @Local type2
+   @Local low2
+   @Local high2
+   @Local flags2
+   @Local type1
+   @Local low1
+   @Local high1
+   @Local flags1
+   @Local valid
+@POPI count
+@PUSHI count
+@IF_NEQ_A 5
+   @POPNULL
+   @PRTLN "ERR LINE expects x1,y1,x2,y2,color"
+   @Call(V) FCDiscardArgs count
+   @JMP FCBuiltinLineDone
+@ENDIF
+@POPNULL
+@POPI4 flags5 high5 low5 type5
+@POPI4 flags4 high4 low4 type4
+@POPI4 flags3 high3 low3 type3
+@POPI4 flags2 high2 low2 type2
+@POPI4 flags1 high1 low1 type1
+@Call(VVVA) FCGraphicsArgValid type1 low1 high1 239 @POPI valid
+@PUSHI valid @IF_ZERO @POPNULL @JMP FCBuiltinLineBadArgs @ELSE @POPNULL @ENDIF
+@Call(VVVA) FCGraphicsArgValid type2 low2 high2 191 @POPI valid
+@PUSHI valid @IF_ZERO @POPNULL @JMP FCBuiltinLineBadArgs @ELSE @POPNULL @ENDIF
+@Call(VVVA) FCGraphicsArgValid type3 low3 high3 239 @POPI valid
+@PUSHI valid @IF_ZERO @POPNULL @JMP FCBuiltinLineBadArgs @ELSE @POPNULL @ENDIF
+@Call(VVVA) FCGraphicsArgValid type4 low4 high4 191 @POPI valid
+@PUSHI valid @IF_ZERO @POPNULL @JMP FCBuiltinLineBadArgs @ELSE @POPNULL @ENDIF
+@Call(VVVA) FCGraphicsArgValid type5 low5 high5 15 @POPI valid
+@PUSHI valid
+@IF_ZERO
+   @POPNULL
+   :FCBuiltinLineBadArgs
+   @PRTLN "ERR LINE coordinates or color out of range"
+@ELSE
+   @POPNULL
+   @PUSHI FCGraphicsReady
+   @IF_NOTZERO
+      @POPNULL
+      @CALL FCGraphicsEnter
+      @Call(VVVVV) FCGraphicsLineRaw low1 low2 low3 low4 low5
+      @CALL FCGraphicsLeave
+   @ELSE
+      @POPNULL
+      @PRTLN "ERR call GFXINIT first"
+   @ENDIF
+@ENDIF
+@PUSHI type5 @PUSHI low5 @PUSHI high5 @PUSHI flags5 @CALL FCReleaseArg
+@PUSHI type4 @PUSHI low4 @PUSHI high4 @PUSHI flags4 @CALL FCReleaseArg
+@PUSHI type3 @PUSHI low3 @PUSHI high3 @PUSHI flags3 @CALL FCReleaseArg
+@PUSHI type2 @PUSHI low2 @PUSHI high2 @PUSHI flags2 @CALL FCReleaseArg
+@PUSHI type1 @PUSHI low1 @PUSHI high1 @PUSHI flags1 @CALL FCReleaseArg
+:FCBuiltinLineDone
+@MA2V FC_TYPE_EMPTY EvalType
+@EndLocals
+@POPRETURN
+@RET
+
+:FCBuiltinRectParsed
+@PUSHRETURN
+@Locals
+   @Local count
+   @Local type5
+   @Local low5
+   @Local high5
+   @Local flags5
+   @Local type4
+   @Local low4
+   @Local high4
+   @Local flags4
+   @Local type3
+   @Local low3
+   @Local high3
+   @Local flags3
+   @Local type2
+   @Local low2
+   @Local high2
+   @Local flags2
+   @Local type1
+   @Local low1
+   @Local high1
+   @Local flags1
+   @Local valid
+   @Local right
+   @Local bottom
+@POPI count
+@PUSHI count
+@IF_NEQ_A 5
+   @POPNULL
+   @PRTLN "ERR RECT expects x,y,width,height,color"
+   @Call(V) FCDiscardArgs count
+   @JMP FCBuiltinRectDone
+@ENDIF
+@POPNULL
+@POPI4 flags5 high5 low5 type5
+@POPI4 flags4 high4 low4 type4
+@POPI4 flags3 high3 low3 type3
+@POPI4 flags2 high2 low2 type2
+@POPI4 flags1 high1 low1 type1
+@Call(VVVA) FCGraphicsArgValid type1 low1 high1 239 @POPI valid
+@PUSHI valid @IF_ZERO @POPNULL @JMP FCBuiltinRectBadArgs @ELSE @POPNULL @ENDIF
+@Call(VVVA) FCGraphicsArgValid type2 low2 high2 191 @POPI valid
+@PUSHI valid @IF_ZERO @POPNULL @JMP FCBuiltinRectBadArgs @ELSE @POPNULL @ENDIF
+@Call(VVVA) FCGraphicsArgValid type3 low3 high3 240 @POPI valid
+@PUSHI valid @IF_ZERO @POPNULL @JMP FCBuiltinRectBadArgs @ELSE @POPNULL @ENDIF
+@Call(VVVA) FCGraphicsArgValid type4 low4 high4 192 @POPI valid
+@PUSHI valid @IF_ZERO @POPNULL @JMP FCBuiltinRectBadArgs @ELSE @POPNULL @ENDIF
+@Call(VVVA) FCGraphicsArgValid type5 low5 high5 15 @POPI valid
+@PUSHI valid @IF_ZERO @POPNULL @JMP FCBuiltinRectBadArgs @ELSE @POPNULL @ENDIF
+@PUSHI low3 @IF_ZERO @POPNULL @JMP FCBuiltinRectBadArgs @ELSE @POPNULL @ENDIF
+@PUSHI low4 @IF_ZERO @POPNULL @JMP FCBuiltinRectBadArgs @ELSE @POPNULL @ENDIF
+@PUSHI low1 @ADDI low3 @IF_UGT_A 240 @POPNULL @JMP FCBuiltinRectBadArgs @ELSE @POPNULL @ENDIF
+@PUSHI low2 @ADDI low4 @IF_UGT_A 192 @POPNULL @JMP FCBuiltinRectBadArgs @ELSE @POPNULL @ENDIF
+@PUSHI low1 @ADDI low3 @SUB 1 @POPI right
+@PUSHI low2 @ADDI low4 @SUB 1 @POPI bottom
+@PUSHI FCGraphicsReady
+@IF_NOTZERO
+   @POPNULL
+   @CALL FCGraphicsEnter
+   @Call(VVVVV) FCGraphicsLineRaw low1 low2 right low2 low5
+   @Call(VVVVV) FCGraphicsLineRaw right low2 right bottom low5
+   @Call(VVVVV) FCGraphicsLineRaw low1 bottom right bottom low5
+   @Call(VVVVV) FCGraphicsLineRaw low1 low2 low1 bottom low5
+   @CALL FCGraphicsLeave
+@ELSE
+   @POPNULL
+   @PRTLN "ERR call GFXINIT first"
+@ENDIF
+@JMP FCBuiltinRectRelease
+:FCBuiltinRectBadArgs
+@PRTLN "ERR RECT dimensions or color out of range"
+:FCBuiltinRectRelease
+@PUSHI type5 @PUSHI low5 @PUSHI high5 @PUSHI flags5 @CALL FCReleaseArg
+@PUSHI type4 @PUSHI low4 @PUSHI high4 @PUSHI flags4 @CALL FCReleaseArg
+@PUSHI type3 @PUSHI low3 @PUSHI high3 @PUSHI flags3 @CALL FCReleaseArg
+@PUSHI type2 @PUSHI low2 @PUSHI high2 @PUSHI flags2 @CALL FCReleaseArg
+@PUSHI type1 @PUSHI low1 @PUSHI high1 @PUSHI flags1 @CALL FCReleaseArg
+:FCBuiltinRectDone
+@MA2V FC_TYPE_EMPTY EvalType
+@EndLocals
+@POPRETURN
+@RET
+
+:FCBuiltinPaletteParsed
+@PUSHRETURN
+@Locals
+   @Local count
+   @Local indexType
+   @Local indexLow
+   @Local indexHigh
+   @Local indexFlags
+   @Local colorType
+   @Local colorLow
+   @Local colorHigh
+   @Local colorFlags
+   @Local valid
+   @Local address
+@POPI count
+@PUSHI count
+@IF_NEQ_A 2
+   @POPNULL
+   @PRTLN "ERR PALETTE expects index,rgb555"
+   @Call(V) FCDiscardArgs count
+   @JMP FCBuiltinPaletteDone
+@ENDIF
+@POPNULL
+@POPI4 colorFlags colorHigh colorLow colorType
+@POPI4 indexFlags indexHigh indexLow indexType
+@Call(VVVA) FCGraphicsArgValid indexType indexLow indexHigh 15 @POPI valid
+@PUSHI valid @IF_ZERO @POPNULL @JMP FCBuiltinPaletteBadArgs @ELSE @POPNULL @ENDIF
+@Call(VVVA) FCGraphicsArgValid colorType colorLow colorHigh 65535 @POPI valid
+@PUSHI valid
+@IF_ZERO
+   @POPNULL
+   :FCBuiltinPaletteBadArgs
+   @PRTLN "ERR PALETTE expects index 0..15 and color 0..65535"
+@ELSE
+   @POPNULL
+   @PUSHI FCGraphicsReady
+   @IF_NOTZERO
+      @POPNULL
+      @PUSHI indexLow @SHL @ADD 0xf840 @POPI address
+      @CALL FCGraphicsEnter
+      @PUSHI colorLow @PUSHI address @ESO @POPS
+      @CALL FCGraphicsLeave
+   @ELSE
+      @POPNULL
+      @PRTLN "ERR call GFXINIT first"
+   @ENDIF
+@ENDIF
+@PUSHI colorType @PUSHI colorLow @PUSHI colorHigh @PUSHI colorFlags @CALL FCReleaseArg
+@PUSHI indexType @PUSHI indexLow @PUSHI indexHigh @PUSHI indexFlags @CALL FCReleaseArg
+:FCBuiltinPaletteDone
+@MA2V FC_TYPE_EMPTY EvalType
+@EndLocals
+@POPRETURN
+@RET
+
+:FCBuiltinGfxFlipParsed
+@PUSHRETURN
+@Locals
+   @Local count
+@POPI count
+@PUSHI count
+@IF_ZERO
+   @POPNULL
+   @PUSHI FCGraphicsReady
+   @IF_NOTZERO
+      @POPNULL
+      @CALL FCGraphicsEnter
+      @PUSHI FCGraphicsDrawPage
+      @IF_EQ_A 0x5a00
+         @POPNULL
+         @PUSH 0x0006 @PUSH 0xf802 @ESO @POPS
+      @ELSE
+         @POPNULL
+         @PUSH 0x0004 @PUSH 0xf802 @ESO @POPS
+      @ENDIF
+      @PUSH 0xf802 @ESO @PUSHS @AND 0x0008
+      @WHILE_NOTZERO
+         @POPNULL
+         @PUSH 0xf802 @ESO @PUSHS @AND 0x0008
+      @ENDWHILE
+      @POPNULL
+      @PUSHI FCGraphicsDrawPage
+      @IF_EQ_A 0x5a00
+         @POPNULL
+         @MA2V 0 FCGraphicsDrawPage
+      @ELSE
+         @POPNULL
+         @MA2V 0x5a00 FCGraphicsDrawPage
+      @ENDIF
+      @CALL FCGraphicsLeave
+   @ELSE
+      @POPNULL
+      @PRTLN "ERR call GFXINIT first"
+   @ENDIF
+@ELSE
+   @POPNULL
+   @PRTLN "ERR GFXFLIP expects no args"
+   @Call(V) FCDiscardArgs count
+@ENDIF
+@MA2V FC_TYPE_EMPTY EvalType
+@EndLocals
+@POPRETURN
+@RET
+
+# Sprite helpers address EXGC's fixed pattern and descriptor tables in segment
+# FC. Sprite pixels are supplied as one hexadecimal digit per pixel.
+@FUNCTION FCGraphicsHexNibble
+:FCGraphicsHexNibble
+@PUSHRETURN
+@Locals
+   @Local ch
+@POPI ch
+@PUSHI ch @IF_GE_A 48
+   @POPNULL
+   @PUSHI ch @IF_LE_A 57
+      @POPNULL @PUSHI ch @SUB 48 @JMP FCGraphicsHexNibbleDone
+   @ENDIF
+   @POPNULL
+@ELSE
+   @POPNULL
+@ENDIF
+@PUSHI ch @IF_GE_A 65
+   @POPNULL
+   @PUSHI ch @IF_LE_A 70
+      @POPNULL @PUSHI ch @SUB 55 @JMP FCGraphicsHexNibbleDone
+   @ENDIF
+   @POPNULL
+@ELSE
+   @POPNULL
+@ENDIF
+@PUSHI ch @IF_GE_A 97
+   @POPNULL
+   @PUSHI ch @IF_LE_A 102
+      @POPNULL @PUSHI ch @SUB 87 @JMP FCGraphicsHexNibbleDone
+   @ENDIF
+   @POPNULL
+@ELSE
+   @POPNULL
+@ENDIF
+@PUSH -1
+:FCGraphicsHexNibbleDone
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
+@FUNCTION FCBuiltinSpriteMoveParsed
+:FCBuiltinSpriteMoveParsed
+@PUSHRETURN
+@Locals
+   @Local count
+   @Local t1
+   @Local l1
+   @Local h1
+   @Local f1
+   @Local t2
+   @Local l2
+   @Local h2
+   @Local f2
+   @Local t3
+   @Local l3
+   @Local h3
+   @Local f3
+   @Local valid
+   @Local address
+@POPI count
+@PUSHI count @IF_NEQ_A 3
+   @POPNULL @PRTLN "ERR SPRITEMOVE expects slot,x,y"
+   @Call(V) FCDiscardArgs count
+   @JMP FCBuiltinSpriteMoveDone
+@ENDIF
+@POPNULL
+@POPI4 f3 h3 l3 t3
+@POPI4 f2 h2 l2 t2
+@POPI4 f1 h1 l1 t1
+@Call(VVVA) FCGraphicsArgValid t1 l1 h1 31 @POPI valid
+@PUSHI valid @IF_ZERO @POPNULL @JMP FCBuiltinSpriteMoveBadArgs @ELSE @POPNULL @ENDIF
+@Call(VVVA) FCGraphicsArgValid t2 l2 h2 239 @POPI valid
+@PUSHI valid @IF_ZERO @POPNULL @JMP FCBuiltinSpriteMoveBadArgs @ELSE @POPNULL @ENDIF
+@Call(VVVA) FCGraphicsArgValid t3 l3 h3 191 @POPI valid
+@PUSHI valid @IF_ZERO @POPNULL @JMP FCBuiltinSpriteMoveBadArgs @ELSE @POPNULL @ENDIF
+@PUSHI FCGraphicsReady @IF_ZERO
+   @POPNULL @PRTLN "ERR call GFXINIT first" @JMP FCBuiltinSpriteMoveRelease
+@ELSE
+   @POPNULL
+@ENDIF
+@CALL FCGraphicsSpriteAddress l1 @POPI address
+@CALL FCGraphicsEnter
+@PUSHI l2 @PUSHI address @ESO @POPS
+@PUSHI l3 @PUSHI address @ADD 2 @ESO @POPS
+@CALL FCGraphicsLeave
+@JMP FCBuiltinSpriteMoveRelease
+:FCBuiltinSpriteMoveBadArgs
+@PRTLN "ERR SPRITEMOVE slot or coordinates out of range"
+:FCBuiltinSpriteMoveRelease
+@PUSHI t3 @PUSHI l3 @PUSHI h3 @PUSHI f3 @CALL FCReleaseArg
+@PUSHI t2 @PUSHI l2 @PUSHI h2 @PUSHI f2 @CALL FCReleaseArg
+@PUSHI t1 @PUSHI l1 @PUSHI h1 @PUSHI f1 @CALL FCReleaseArg
+:FCBuiltinSpriteMoveDone
+@MA2V FC_TYPE_EMPTY EvalType
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
+@FUNCTION FCBuiltinSpriteHideParsed
+:FCBuiltinSpriteHideParsed
+@PUSHRETURN
+@Locals
+   @Local count
+   @Local typev
+   @Local low
+   @Local high
+   @Local flags
+   @Local valid
+   @Local address
+@POPI count
+@PUSHI count @IF_NEQ_A 1
+   @POPNULL @PRTLN "ERR SPRITEHIDE expects slot"
+   @Call(V) FCDiscardArgs count
+   @JMP FCBuiltinSpriteHideDone
+@ENDIF
+@POPNULL
+@POPI4 flags high low typev
+@Call(VVVA) FCGraphicsArgValid typev low high 31 @POPI valid
+@PUSHI valid @IF_ZERO
+   @POPNULL @PRTLN "ERR SPRITEHIDE slot must be 0..31"
+@ELSE
+   @POPNULL
+   @PUSHI FCGraphicsReady @IF_NOTZERO
+      @POPNULL
+      @CALL FCGraphicsSpriteAddress low @POPI address
+      @CALL FCGraphicsEnter
+      @PUSHI address @ADD 6 @ESO @PUSHS @AND 0xfffe
+      @PUSHI address @ADD 6 @ESO @POPS
+      @CALL FCGraphicsLeave
+   @ELSE
+      @POPNULL @PRTLN "ERR call GFXINIT first"
+   @ENDIF
+@ENDIF
+@PUSHI typev @PUSHI low @PUSHI high @PUSHI flags @CALL FCReleaseArg
+:FCBuiltinSpriteHideDone
+@MA2V FC_TYPE_EMPTY EvalType
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
+@FUNCTION FCBuiltinSpriteFrameParsed
+:FCBuiltinSpriteFrameParsed
+@PUSHRETURN
+@Locals
+   @Local count
+   @Local t1
+   @Local l1
+   @Local h1
+   @Local f1
+   @Local t2
+   @Local l2
+   @Local h2
+   @Local f2
+   @Local valid
+   @Local maxpattern
+   @Local control
+   @Local address
+@POPI count
+@PUSHI count @IF_NEQ_A 2
+   @POPNULL @PRTLN "ERR SPRITEFRAME expects slot,pattern"
+   @Call(V) FCDiscardArgs count
+   @JMP FCBuiltinSpriteFrameDone
+@ENDIF
+@POPNULL
+@POPI4 f2 h2 l2 t2
+@POPI4 f1 h1 l1 t1
+@Call(VVVA) FCGraphicsArgValid t1 l1 h1 31 @POPI valid
+@PUSHI valid @IF_ZERO @POPNULL @JMP FCBuiltinSpriteFrameBadArgs @ELSE @POPNULL @ENDIF
+@PUSHI FCGraphicsReady @IF_ZERO
+   @POPNULL @PRTLN "ERR call GFXINIT first" @JMP FCBuiltinSpriteFrameRelease
+@ELSE
+   @POPNULL
+@ENDIF
+@CALL FCGraphicsEnter
+@PUSH 0xf808 @ESO @PUSHS @POPI control
+@PUSHI control @AND 2 @IF_ZERO
+   @POPNULL @MA2V 351 maxpattern
+@ELSE
+   @POPNULL @MA2V 87 maxpattern
+@ENDIF
+@CALL FCGraphicsLeave
+@Call(VVVA) FCGraphicsArgValid t2 l2 h2 maxpattern @POPI valid
+@PUSHI valid @IF_ZERO
+   @POPNULL
+   :FCBuiltinSpriteFrameBadArgs
+   @PRTLN "ERR SPRITEFRAME slot or pattern out of range"
+@ELSE
+   @POPNULL
+   @CALL FCGraphicsSpriteAddress l1 @POPI address
+   @CALL FCGraphicsEnter
+   @PUSHI l2 @PUSHI address @ADD 4 @ESO @POPS
+   @CALL FCGraphicsLeave
+@ENDIF
+:FCBuiltinSpriteFrameRelease
+@PUSHI t2 @PUSHI l2 @PUSHI h2 @PUSHI f2 @CALL FCReleaseArg
+@PUSHI t1 @PUSHI l1 @PUSHI h1 @PUSHI f1 @CALL FCReleaseArg
+:FCBuiltinSpriteFrameDone
+@MA2V FC_TYPE_EMPTY EvalType
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
+@FUNCTION FCBuiltinSpriteAttrParsed
+:FCBuiltinSpriteAttrParsed
+@PUSHRETURN
+@Locals
+   @Local count
+   @Local t1
+   @Local l1
+   @Local h1
+   @Local f1
+   @Local t2
+   @Local l2
+   @Local h2
+   @Local f2
+   @Local valid
+   @Local address
+@POPI count
+@PUSHI count @IF_NEQ_A 2
+   @POPNULL @PRTLN "ERR SPRITEATTR expects slot,flags"
+   @Call(V) FCDiscardArgs count
+   @JMP FCBuiltinSpriteAttrDone
+@ENDIF
+@POPNULL
+@POPI4 f2 h2 l2 t2
+@POPI4 f1 h1 l1 t1
+@Call(VVVA) FCGraphicsArgValid t1 l1 h1 31 @POPI valid
+@PUSHI valid @IF_ZERO @POPNULL @JMP FCBuiltinSpriteAttrBadArgs @ELSE @POPNULL @ENDIF
+@Call(VVVA) FCGraphicsArgValid t2 l2 h2 61 @POPI valid
+@PUSHI valid @IF_ZERO @POPNULL @JMP FCBuiltinSpriteAttrBadArgs @ELSE @POPNULL @ENDIF
+@PUSHI l2 @AND 2 @IF_NOTZERO
+   @POPNULL @MA2V 0 valid
+@ELSE
+   @POPNULL
+@ENDIF
+@PUSHI valid @IF_ZERO
+   @POPNULL
+   :FCBuiltinSpriteAttrBadArgs
+   @PRTLN "ERR SPRITEATTR flags use bits 0,2..5"
+@ELSE
+   @POPNULL
+   @PUSHI FCGraphicsReady @IF_NOTZERO
+      @POPNULL
+      @CALL FCGraphicsSpriteAddress l1 @POPI address
+      @CALL FCGraphicsEnter
+      @PUSHI l2 @PUSHI address @ADD 6 @ESO @POPS
+      @CALL FCGraphicsLeave
+      @PUSHI l2 @AND 1 @IF_NOTZERO
+         @POPNULL @Call(V) FCGraphicsEnableSprite l1
+      @ELSE
+         @POPNULL
+      @ENDIF
+   @ELSE
+      @POPNULL @PRTLN "ERR call GFXINIT first"
+   @ENDIF
+@ENDIF
+@PUSHI t2 @PUSHI l2 @PUSHI h2 @PUSHI f2 @CALL FCReleaseArg
+@PUSHI t1 @PUSHI l1 @PUSHI h1 @PUSHI f1 @CALL FCReleaseArg
+:FCBuiltinSpriteAttrDone
+@MA2V FC_TYPE_EMPTY EvalType
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
+@FUNCTION FCGraphicsSpriteAddress
+:FCGraphicsSpriteAddress
+@PUSHRETURN
+@Locals
+   @Local slot
+@POPI slot
+@PUSHI slot @SHLN 3 @ADD 0xe000
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
+@FUNCTION FCGraphicsEnableSprite
+:FCGraphicsEnableSprite
+@PUSHRETURN
+@Locals
+   @Local slot
+   @Local control
+   @Local active
+@POPI slot
+@CALL FCGraphicsEnter
+@PUSH 0xf808 @ESO @PUSHS @POPI control
+@PUSHI control @AND 0x3f00 @SHRN 8 @POPI active
+@PUSHI slot @ADD 1
+@IF_UGT_V active
+   @POPNULL @PUSHI slot @ADD 1 @POPI active
+@ELSE
+   @POPNULL
+@ENDIF
+@PUSHI control @AND 0x00ff @OR 1
+@PUSHI active @SHLN 8 @ORS
+@PUSH 0xf808 @ESO @POPS
+@PUSH 0x0050 @PUSH 0xf804 @ESO @POPS
+@CALL FCGraphicsLeave
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
+@FUNCTION FCBuiltinSpriteSetParsed
+:FCBuiltinSpriteSetParsed
+@PUSHRETURN
+@Locals
+   @Local count
+   @Local t1
+   @Local l1
+   @Local h1
+   @Local f1
+   @Local t2
+   @Local l2
+   @Local h2
+   @Local f2
+   @Local t3
+   @Local l3
+   @Local h3
+   @Local f3
+   @Local t4
+   @Local l4
+   @Local h4
+   @Local f4
+   @Local valid
+   @Local maxpattern
+   @Local control
+   @Local address
+@POPI count
+@PUSHI count @IF_NEQ_A 4
+   @POPNULL
+   @PRTLN "ERR SPRITESET expects slot,pattern,x,y"
+   @Call(V) FCDiscardArgs count
+   @JMP FCBuiltinSpriteSetDone
+@ENDIF
+@POPNULL
+@POPI4 f4 h4 l4 t4
+@POPI4 f3 h3 l3 t3
+@POPI4 f2 h2 l2 t2
+@POPI4 f1 h1 l1 t1
+@Call(VVVA) FCGraphicsArgValid t1 l1 h1 31 @POPI valid
+@PUSHI valid @IF_ZERO @POPNULL @JMP FCBuiltinSpriteSetBadArgs @ELSE @POPNULL @ENDIF
+@Call(VVVA) FCGraphicsArgValid t3 l3 h3 239 @POPI valid
+@PUSHI valid @IF_ZERO @POPNULL @JMP FCBuiltinSpriteSetBadArgs @ELSE @POPNULL @ENDIF
+@Call(VVVA) FCGraphicsArgValid t4 l4 h4 191 @POPI valid
+@PUSHI valid @IF_ZERO @POPNULL @JMP FCBuiltinSpriteSetBadArgs @ELSE @POPNULL @ENDIF
+@PUSHI FCGraphicsReady @IF_ZERO
+   @POPNULL @PRTLN "ERR call GFXINIT first" @JMP FCBuiltinSpriteSetRelease
+@ELSE
+   @POPNULL
+@ENDIF
+@CALL FCGraphicsEnter
+@PUSH 0xf808 @ESO @PUSHS @POPI control
+@PUSHI control @AND 2
+@IF_ZERO
+   @POPNULL @MA2V 351 maxpattern
+@ELSE
+   @POPNULL @MA2V 87 maxpattern
+@ENDIF
+@CALL FCGraphicsLeave
+@Call(VVVA) FCGraphicsArgValid t2 l2 h2 maxpattern @POPI valid
+@PUSHI valid
+@IF_ZERO
+   @POPNULL
+   :FCBuiltinSpriteSetBadArgs
+   @PRTLN "ERR SPRITESET slot,pattern or coordinates out of range"
+@ELSE
+   @POPNULL
+   @CALL FCGraphicsSpriteAddress l1 @POPI address
+   @CALL FCGraphicsEnter
+   @PUSHI l3 @PUSHI address @ESO @POPS
+   @PUSHI l4 @PUSHI address @ADD 2 @ESO @POPS
+   @PUSHI l2 @PUSHI address @ADD 4 @ESO @POPS
+   @PUSH 1 @PUSHI address @ADD 6 @ESO @POPS
+   @CALL FCGraphicsLeave
+   @Call(V) FCGraphicsEnableSprite l1
+@ENDIF
+:FCBuiltinSpriteSetRelease
+@PUSHI t4 @PUSHI l4 @PUSHI h4 @PUSHI f4 @CALL FCReleaseArg
+@PUSHI t3 @PUSHI l3 @PUSHI h3 @PUSHI f3 @CALL FCReleaseArg
+@PUSHI t2 @PUSHI l2 @PUSHI h2 @PUSHI f2 @CALL FCReleaseArg
+@PUSHI t1 @PUSHI l1 @PUSHI h1 @PUSHI f1 @CALL FCReleaseArg
+:FCBuiltinSpriteSetDone
+@MA2V FC_TYPE_EMPTY EvalType
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
+@FUNCTION FCBuiltinSpriteSizeParsed
+:FCBuiltinSpriteSizeParsed
+@PUSHRETURN
+@Locals
+   @Local count
+   @Local typev
+   @Local low
+   @Local high
+   @Local flags
+   @Local size
+   @Local control
+@POPI count
+@PUSHI count @IF_EQ_A 1
+   @POPNULL
+   @POPI4 flags high low typev
+   @Call(VVVA) FCGraphicsArgValid typev low high 16 @POPI size
+   @PUSHI size @IF_ZERO
+      @POPNULL @PRTLN "ERR SPRITESIZE expects 8 or 16" @JMP FCBuiltinSpriteSizeRelease
+   @ELSE
+      @POPNULL
+   @ENDIF
+   @MV2V low size
+   @PUSHI size @IF_EQ_A 8
+      @POPNULL @PUSH 0
+   @ELSE
+      @POPNULL
+      @PUSHI size @IF_EQ_A 16
+         @POPNULL @PUSH 1
+      @ELSE
+         @POPNULL @PUSH -1
+      @ENDIF
+   @ENDIF
+   @POPI size
+   @PUSHI size @IF_NEG
+      @POPNULL
+      @PRTLN "ERR SPRITESIZE expects 8 or 16"
+   @ELSE
+      @POPNULL
+      @PUSHI FCGraphicsReady @IF_NOTZERO
+         @POPNULL
+         @CALL FCGraphicsEnter
+         @PUSH 0xf808 @ESO @PUSHS @POPI control
+         @PUSHI control @AND 0xfffd @OR 1
+         @PUSHI size @IF_NOTZERO
+            @POPNULL @OR 2
+         @ELSE
+            @POPNULL
+         @ENDIF
+         @PUSH 0xf808 @ESO @POPS
+         @CALL FCGraphicsLeave
+      @ELSE
+         @POPNULL @PRTLN "ERR call GFXINIT first"
+      @ENDIF
+   @ENDIF
+   :FCBuiltinSpriteSizeRelease
+   @PUSHI typev @PUSHI low @PUSHI high @PUSHI flags @CALL FCReleaseArg
+@ELSE
+   @POPNULL
+   @PRTLN "ERR SPRITESIZE expects one argument"
+   @Call(V) FCDiscardArgs count
+@ENDIF
+@MA2V FC_TYPE_EMPTY EvalType
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
+@FUNCTION FCBuiltinSpriteMagnifyParsed
+:FCBuiltinSpriteMagnifyParsed
+@PUSHRETURN
+@Locals
+   @Local count
+   @Local typev
+   @Local low
+   @Local high
+   @Local flags
+   @Local factor
+   @Local control
+@POPI count
+@PUSHI count @IF_EQ_A 1
+   @POPNULL
+   @POPI4 flags high low typev
+   @Call(VVVA) FCGraphicsArgValid typev low high 2 @POPI factor
+   @PUSHI factor @IF_ZERO
+      @POPNULL @PRTLN "ERR SPRITEMAGNIFY expects 1 or 2" @JMP FCBuiltinSpriteMagnifyRelease
+   @ELSE
+      @POPNULL
+   @ENDIF
+   @MV2V low factor
+   @PUSHI factor @IF_EQ_A 1
+      @POPNULL @PUSH 0
+   @ELSE
+      @POPNULL
+      @PUSHI factor @IF_EQ_A 2
+         @POPNULL @PUSH 1
+      @ELSE
+         @POPNULL @PUSH -1
+      @ENDIF
+   @ENDIF
+   @POPI factor
+   @PUSHI factor @IF_NEG
+      @POPNULL @PRTLN "ERR SPRITEMAGNIFY expects 1 or 2"
+   @ELSE
+      @POPNULL
+      @PUSHI FCGraphicsReady @IF_NOTZERO
+         @POPNULL
+         @CALL FCGraphicsEnter
+         @PUSH 0xf808 @ESO @PUSHS @POPI control
+         @PUSHI control @AND 0xfffb @OR 1
+         @PUSHI factor @IF_NOTZERO
+            @POPNULL @OR 4
+         @ELSE
+            @POPNULL
+         @ENDIF
+         @PUSH 0xf808 @ESO @POPS
+         @CALL FCGraphicsLeave
+      @ELSE
+         @POPNULL @PRTLN "ERR call GFXINIT first"
+      @ENDIF
+   @ENDIF
+   :FCBuiltinSpriteMagnifyRelease
+   @PUSHI typev @PUSHI low @PUSHI high @PUSHI flags @CALL FCReleaseArg
+@ELSE
+   @POPNULL
+   @PRTLN "ERR SPRITEMAGNIFY expects one argument"
+   @Call(V) FCDiscardArgs count
+@ENDIF
+@MA2V FC_TYPE_EMPTY EvalType
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
+@FUNCTION FCBuiltinSpriteDefParsed
+:FCBuiltinSpriteDefParsed
+@PUSHRETURN
+@Locals
+   @Local count
+   @Local t1
+   @Local l1
+   @Local h1
+   @Local f1
+   @Local t2
+   @Local l2
+   @Local h2
+   @Local f2
+   @Local control
+   @Local pixels
+   @Local maxslot
+   @Local slotbytes
+   @Local valid
+   @Local index
+   @Local a
+   @Local b
+   @Local c
+   @Local d
+   @Local packed
+   @Local address
+@POPI count
+@PUSHI count @IF_NEQ_A 2
+   @POPNULL
+   @PRTLN "ERR SPRITEDEF expects pattern,hexPixels"
+   @Call(V) FCDiscardArgs count
+   @JMP FCBuiltinSpriteDefDone
+@ENDIF
+@POPNULL
+@POPI4 f2 h2 l2 t2
+@POPI4 f1 h1 l1 t1
+@PUSHI t2 @IF_EQ_A FC_TYPE_STR
+   @POPNULL
+   @PUSHI FCGraphicsReady @IF_NOTZERO
+      @POPNULL
+      @CALL FCGraphicsEnter
+      @PUSH 0xf808 @ESO @PUSHS @POPI control
+      @PUSHI control @AND 2
+      @IF_ZERO
+         @POPNULL @MA2V 64 pixels @MA2V 351 maxslot @MA2V 32 slotbytes
+      @ELSE
+         @POPNULL @MA2V 256 pixels @MA2V 87 maxslot @MA2V 128 slotbytes
+      @ENDIF
+      @Call(VVVA) FCGraphicsArgValid t1 l1 h1 maxslot @POPI valid
+      @Call(V) strlen l2 @PUSHI pixels @IF_EQ_S
+         @POPNULL @POPNULL
+         @PUSHI valid @IF_NOTZERO
+            @POPNULL
+            # Reject all malformed pixels before changing the selected pattern.
+            @MA2V 0 index
+            @PUSHI index
+            @WHILE_LT_V pixels
+               @POPNULL
+               @PUSHI l2 @ADDI index @PUSHS @AND 0xff
+               @CALL FCGraphicsHexNibble @POPI a
+               @PUSHI a @IF_NEG
+                  @POPNULL @MA2V 0 valid @JMP FCBuiltinSpriteDefCheckDone
+               @ELSE
+                  @POPNULL
+               @ENDIF
+               @PUSHI l2 @ADDI index @ADD 1 @PUSHS @AND 0xff
+               @CALL FCGraphicsHexNibble @POPI b
+               @PUSHI b @IF_NEG
+                  @POPNULL @MA2V 0 valid @JMP FCBuiltinSpriteDefCheckDone
+               @ELSE
+                  @POPNULL
+               @ENDIF
+               @PUSHI l2 @ADDI index @ADD 2 @PUSHS @AND 0xff
+               @CALL FCGraphicsHexNibble @POPI c
+               @PUSHI c @IF_NEG
+                  @POPNULL @MA2V 0 valid @JMP FCBuiltinSpriteDefCheckDone
+               @ELSE
+                  @POPNULL
+               @ENDIF
+               @PUSHI l2 @ADDI index @ADD 3 @PUSHS @AND 0xff
+               @CALL FCGraphicsHexNibble @POPI d
+               @PUSHI d @IF_NEG
+                  @POPNULL @MA2V 0 valid @JMP FCBuiltinSpriteDefCheckDone
+               @ELSE
+                  @POPNULL
+               @ENDIF
+               @INCI index @INCI index @INCI index @INCI index
+               @PUSHI index
+            @ENDWHILE
+            @POPNULL
+            :FCBuiltinSpriteDefCheckDone
+            @PUSHI valid @IF_NOTZERO
+               @POPNULL
+               @PUSHI control @AND 2
+               @IF_ZERO
+                  @POPNULL @PUSHI l1 @SHLN 5 @ADD 0xb400 @POPI address
+               @ELSE
+                  @POPNULL @PUSHI l1 @SHLN 7 @ADD 0xb400 @POPI address
+               @ENDIF
+               @MA2V 0 index
+               @PUSHI index
+               @WHILE_LT_V pixels
+                  @POPNULL
+                  @PUSHI l2 @ADDI index @PUSHS @AND 0xff
+                  @CALL FCGraphicsHexNibble @POPI a
+                  @PUSHI l2 @ADDI index @ADD 1 @PUSHS @AND 0xff
+                  @CALL FCGraphicsHexNibble @POPI b
+                  @PUSHI l2 @ADDI index @ADD 2 @PUSHS @AND 0xff
+                  @CALL FCGraphicsHexNibble @POPI c
+                  @PUSHI l2 @ADDI index @ADD 3 @PUSHS @AND 0xff
+                  @CALL FCGraphicsHexNibble @POPI d
+                  @PUSHI c @SHLN 12 @PUSHI d @SHLN 8 @ORS
+                  @PUSHI a @SHLN 4 @ORS @PUSHI b @ORS @POPI packed
+                  @PUSHI packed @PUSHI address @ESO @POPS
+                  @INCI address @INCI address
+                  @INCI index @INCI index @INCI index @INCI index
+                  @PUSHI index
+               @ENDWHILE
+               @POPNULL
+            @ELSE
+               @POPNULL @PRTLN "ERR SPRITEDEF pixels must be hex digits 0-F"
+            @ENDIF
+         @ELSE
+            @POPNULL @PRTLN "ERR SPRITEDEF pattern slot out of range"
+         @ENDIF
+      @ELSE
+         @POPNULL @POPNULL @PRTLN "ERR SPRITEDEF pixel count does not match sprite size"
+      @ENDIF
+      @CALL FCGraphicsLeave
+   @ELSE
+      @POPNULL @PRTLN "ERR call GFXINIT first"
+   @ENDIF
+@ELSE
+   @POPNULL
+   @PRTLN "ERR SPRITEDEF pixels must be a string"
+@ENDIF
+@PUSHI t2 @PUSHI l2 @PUSHI h2 @PUSHI f2 @CALL FCReleaseArg
+@PUSHI t1 @PUSHI l1 @PUSHI h1 @PUSHI f1 @CALL FCReleaseArg
+:FCBuiltinSpriteDefDone
+@MA2V FC_TYPE_EMPTY EvalType
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
 :FCBuiltinCommentParsedBody
 @PUSHRETURN
 @Locals
@@ -4865,6 +6347,34 @@ ENDBLOCK
    @IF_EQ_V VarTablePtr
       @POPNULL
       @MV2V newtable VarTablePtr
+   @ELSE
+      @POPNULL
+   @ENDIF
+   # HeapResizeObject may move a function's local table. Keep its frame
+   # pointing at the relocated allocation before returning the new slot.
+   @PUSHI CurrentFramePtr
+   @IF_NOTZERO
+      @POPNULL
+      @PUSHI CurrentFramePtr @ADD FC_FRAME_TABLE @PUSHS
+      @IF_EQ_V tableptr
+         @POPNULL
+         @PUSHI newtable @PUSHI CurrentFramePtr @ADD FC_FRAME_TABLE @POPS
+      @ELSE
+         @POPNULL
+      @ENDIF
+   @ELSE
+      @POPNULL
+   @ENDIF
+   @PUSHI GlobalFramePtr
+   @IF_NOTZERO
+      @POPNULL
+      @PUSHI GlobalFramePtr @ADD FC_FRAME_TABLE @PUSHS
+      @IF_EQ_V tableptr
+         @POPNULL
+         @PUSHI newtable @PUSHI GlobalFramePtr @ADD FC_FRAME_TABLE @POPS
+      @ELSE
+         @POPNULL
+      @ENDIF
    @ELSE
       @POPNULL
    @ENDIF
@@ -5358,8 +6868,7 @@ ENDBLOCK
 @POPRETURN
 @RET
 
-
-
+@FUNCTION FCFuncObjectNew
 :FCFuncObjectNew
 @PUSHRETURN
 @Locals
@@ -5379,7 +6888,9 @@ ENDBLOCK
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
+@FUNCTION FCFuncObjectRetain
 :FCFuncObjectRetain
 @PUSHRETURN
 @Locals
@@ -5398,7 +6909,9 @@ ENDBLOCK
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
+@FUNCTION FCFuncObjectRelease
 :FCFuncObjectRelease
 @PUSHRETURN
 @Locals
@@ -5424,8 +6937,9 @@ ENDBLOCK
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
-
+@FUNCTION FCFuncObjectFree
 :FCFuncObjectFree
 @PUSHRETURN
 @Locals
@@ -5458,7 +6972,9 @@ ENDBLOCK
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
+@FUNCTION FCFuncObjectList
 :FCFuncObjectList
 @PUSHRETURN
 @Locals
@@ -5475,7 +6991,9 @@ ENDBLOCK
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
+@FUNCTION FCListStringList
 :FCListStringList
 @PUSHRETURN
 @Locals
@@ -5510,8 +7028,9 @@ ENDBLOCK
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
-
+@FUNCTION FCListCodeList
 :FCListCodeList
 @PUSHRETURN
 @Locals
@@ -5539,8 +7058,9 @@ ENDBLOCK
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
-
+@FUNCTION FCParamListFromText
 :FCParamListFromText
 @PUSHRETURN
 @Locals
@@ -5600,8 +7120,9 @@ ENDBLOCK
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
-
+@FUNCTION FCInvokeFunction
 :FCInvokeFunction
 @PUSHRETURN
 @Locals
@@ -5646,7 +7167,9 @@ ENDBLOCK
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
+@FUNCTION FCExprCleanupAdd
 :FCExprCleanupAdd
 @PUSHRETURN
 @Locals
@@ -5669,7 +7192,9 @@ ENDBLOCK
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
+@FUNCTION FCReleaseExprCleanup
 :FCReleaseExprCleanup
 @PUSHRETURN
 @PUSHI FCExprCleanupList
@@ -5682,7 +7207,9 @@ ENDBLOCK
 @ENDIF
 @POPRETURN
 @RET
+@ENDFUNCTION
 
+@FUNCTION FCBindArgsToParams
 :FCBindArgsToParams
 @PUSHRETURN
 @Locals
@@ -5767,7 +7294,9 @@ ENDBLOCK
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
+@FUNCTION FCSetEvalFromArg
 :FCSetEvalFromArg
 @PUSHRETURN
 @Locals
@@ -5801,8 +7330,9 @@ ENDBLOCK
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
-
+@FUNCTION FCListGet
 :FCListGet
 @PUSHRETURN
 @Locals
@@ -5825,8 +7355,9 @@ ENDBLOCK
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
-
+@FUNCTION FCListNew
 :FCListNew
 @PUSHRETURN
 @Locals
@@ -5850,7 +7381,9 @@ ENDBLOCK
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
+@FUNCTION FCListAppend
 :FCListAppend
 @PUSHRETURN
 @Locals
@@ -5896,7 +7429,9 @@ ENDBLOCK
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
+@FUNCTION FCListFree
 :FCListFree
 @PUSHRETURN
 @Locals
@@ -5912,7 +7447,9 @@ ENDBLOCK
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
+@FUNCTION FCListFreeItems
 :FCListFreeItems
 @PUSHRETURN
 @Locals
@@ -5950,7 +7487,9 @@ ENDBLOCK
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
+@FUNCTION FCStrEq
 :FCStrEq
 @PUSHRETURN
 @Locals
@@ -5981,7 +7520,9 @@ ENDBLOCK
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
+@FUNCTION FCValidName
 :FCValidName
 @PUSHRETURN
 @Locals
@@ -6002,7 +7543,9 @@ ENDBLOCK
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
+@FUNCTION FCValidNameTailChar
 :FCValidNameTailChar
 @SWP
 @IF_GE_A "A\0" @IF_LE_A "Z\0" @POPNULL @PUSH 1 @RET @ENDIF @ENDIF
@@ -6011,7 +7554,9 @@ ENDBLOCK
 @IF_EQ_A "_\0" @POPNULL @PUSH 1 @RET @ENDIF
 @POPNULL @PUSH 0
 @RET
+@ENDFUNCTION
 
+@FUNCTION FCSkipWhite
 :FCSkipWhite
 @PUSHRETURN
 @Locals
@@ -6034,7 +7579,9 @@ ENDBLOCK
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
+@FUNCTION FCTrimRight
 :FCTrimRight
 @PUSHRETURN
 @Locals
@@ -6062,7 +7609,9 @@ ENDBLOCK
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
+@FUNCTION FCClearVarTable
 :FCClearVarTable
 @PUSHRETURN
 @Locals
@@ -6091,8 +7640,10 @@ ENDBLOCK
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
 # Future block parser entry points for the requested complete language:
+@FUNCTION FCParseStatementList
 :FCParseStatementList
 @PUSHRETURN
 @Locals
@@ -6104,7 +7655,9 @@ ENDBLOCK
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
+@FUNCTION FCParseExpression
 :FCParseExpression
 @PUSHRETURN
 @Locals
@@ -6114,3 +7667,4 @@ ENDBLOCK
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION

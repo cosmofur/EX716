@@ -179,6 +179,180 @@ void WorldGenEXGCGlobeView(ExgcCanvas *canvas, const WorldGenGlobe *globe,
     }
 }
 
+static int settlement_anchor(const WorldGenHydrology *hydrology,
+                             unsigned int index, unsigned long seed,
+                             long *x, long *y)
+{
+    const WorldGenRiver *river;
+    const WorldGenRiverPoint *point, *last;
+    long flow_x, flow_y, length, side;
+    if (hydrology == 0 || index >= hydrology->river_count) return 0;
+    river = &hydrology->rivers[index];
+    if (river->point_count == 0U ||
+        river->first_point + river->point_count > hydrology->point_count)
+        return 0;
+    last = &hydrology->points[river->first_point + river->point_count - 1U];
+    if (river->terminal == WORLDGEN_RIVER_END_SEA) {
+        if (river->point_count < 2U) return 0;
+        point = &hydrology->points[river->first_point +
+                                   river->point_count - 2U];
+    } else if (river->terminal == WORLDGEN_RIVER_END_POND) {
+        point = last;
+    } else return 0;
+    *x = point->x_half_meters;
+    *y = point->y_half_meters;
+    if (river->terminal == WORLDGEN_RIVER_END_SEA) {
+        flow_x = last->x_half_meters - point->x_half_meters;
+        flow_y = last->y_half_meters - point->y_half_meters;
+        length = (flow_x < 0L ? -flow_x : flow_x) +
+                 (flow_y < 0L ? -flow_y : flow_y);
+        if (length != 0L) {
+            side = (seed & 1UL) != 0UL ? 1L : -1L;
+            *x -= side * flow_y * 5000L / length;
+            *y += side * flow_x * 5000L / length;
+        }
+    }
+    return 1;
+}
+
+static int settlement_screen_point(const WorldGenGlobe *globe,
+                                   long world_x, long world_y,
+                                   unsigned int center_x,
+                                   unsigned int center_y,
+                                   unsigned int zoom_percent,
+                                   int *screen_x, int *screen_y)
+{
+    long row, column, delta_x;
+    unsigned int row_width;
+    while (world_x < 0L) world_x += 76800000L;
+    while (world_x >= 76800000L) world_x -= 76800000L;
+    row = (world_y + 19200000L) / 300000L;
+    if (row < 0L || row >= (long)WORLDGEN_GLOBE_ROWS) return 0;
+    row_width = WorldGenGlobeRowWidth(globe, (unsigned int)row);
+    column = world_x * (long)row_width / 76800000L;
+    delta_x = column - (long)center_x;
+    while (delta_x < -64L) delta_x += 128L;
+    while (delta_x >= 64L) delta_x -= 128L;
+    *screen_x = 120 + (int)(delta_x * 192L * zoom_percent / 12800L);
+    *screen_y = 96 + (int)((row - (long)center_y) *
+                           160L * zoom_percent / 12800L);
+    return *screen_x >= 8 && *screen_x < 232 &&
+           *screen_y >= 16 && *screen_y < 176;
+}
+
+static int globe_screen_land(const WorldGenGlobe *globe, int screen_x,
+                             int screen_y, unsigned int center_x,
+                             unsigned int center_y,
+                             unsigned int zoom_percent)
+{
+    long column, row;
+    unsigned int row_width, world_column;
+    WorldGenCell cell;
+    if (screen_x < 8 || screen_x >= 232 || screen_y < 16 || screen_y >= 176)
+        return 0;
+    column = (long)center_x + ((long)(2 * (screen_x - 8) - 224) *
+             64L * 100L) / (224L * (long)zoom_percent);
+    while (column < 0L) column += 128L;
+    while (column >= 128L) column -= 128L;
+    row = (long)center_y + ((long)(2 * (screen_y - 16) - 160) *
+          64L * 100L) / (160L * (long)zoom_percent);
+    if (row < 0L || row >= (long)WORLDGEN_GLOBE_ROWS) return 0;
+    row_width = WorldGenGlobeRowWidth(globe, (unsigned int)row);
+    world_column = (unsigned int)column * row_width / 128U;
+    if (!WorldGenGlobeGetCell(globe, (unsigned int)row, world_column, &cell))
+        return 0;
+    return (cell & WORLDGEN_CELL_SURFACE_MASK) != WORLDGEN_SURFACE_OCEAN;
+}
+
+static void settlement_road_line(ExgcCanvas *canvas,
+                                 const WorldGenGlobe *globe,
+                                 int x0, int y0, int x1, int y1,
+                                 unsigned int center_x,
+                                 unsigned int center_y,
+                                 unsigned int zoom_percent)
+{
+    int x, y, dx, dy, sx, sy, error, twice;
+    x = x0; y = y0;
+    dx = x1 >= x0 ? x1 - x0 : x0 - x1;
+    dy = y1 >= y0 ? y1 - y0 : y0 - y1;
+    sx = x0 < x1 ? 1 : -1; sy = y0 < y1 ? 1 : -1;
+    error = dx - dy;
+    for (;;) {
+        if (globe_screen_land(globe, x, y, center_x, center_y,
+                              zoom_percent) && ((x + y) & 1) == 0)
+            ExgcCanvasPixel(canvas, (unsigned int)x, (unsigned int)y, 15U);
+        if (x == x1 && y == y1) break;
+        twice = 2 * error;
+        if (twice > -dy) { error -= dy; x += sx; }
+        if (twice < dx) { error += dx; y += sy; }
+    }
+}
+
+void WorldGenEXGCSettlementOverview(ExgcCanvas *canvas,
+                                    const WorldGenGlobe *globe,
+                                    const WorldGenHydrology *hydrology,
+                                    unsigned int center_x,
+                                    unsigned int center_y,
+                                    unsigned int zoom_percent)
+{
+    long anchors_x[64], anchors_y[64], delta_x, delta_y, distance;
+    long nearest_distance[64];
+    unsigned int nearest[64], i, j, count, k;
+    int screen_x, screen_y, other_x, other_y;
+    if (globe == 0 || hydrology == 0 || zoom_percent == 0U) return;
+    count = 0U;
+    for (i = 0U; i < hydrology->river_count && count < 64U; ++i) {
+        if (settlement_anchor(hydrology, i, globe->seed, &anchors_x[count],
+                              &anchors_y[count])) ++count;
+    }
+    for (i = 0U; i < count; ++i) {
+        nearest[i] = count;
+        nearest_distance[i] = 2000001L;
+        for (j = 0U; j < count; ++j) {
+            if (i == j) continue;
+            delta_x = anchors_x[j] - anchors_x[i];
+            while (delta_x < -38400000L) delta_x += 76800000L;
+            while (delta_x >= 38400000L) delta_x -= 76800000L;
+            delta_y = anchors_y[j] - anchors_y[i];
+            distance = (delta_x < 0L ? -delta_x : delta_x) +
+                       (delta_y < 0L ? -delta_y : delta_y);
+            /* Connect each settlement to its nearest neighbor within 1,000 km. */
+            if (distance < nearest_distance[i] && distance <= 2000000L) {
+                nearest_distance[i] = distance;
+                nearest[i] = j;
+            }
+        }
+    }
+    for (i = 0U; i < count; ++i) {
+        j = nearest[i];
+        if (j >= count || i > j || nearest[j] != i) continue;
+        if (settlement_screen_point(globe, anchors_x[i], anchors_y[i],
+                                    center_x, center_y, zoom_percent,
+                                    &screen_x, &screen_y) &&
+            settlement_screen_point(globe, anchors_x[j], anchors_y[j],
+                                    center_x, center_y, zoom_percent,
+                                    &other_x, &other_y))
+            settlement_road_line(canvas, globe, screen_x, screen_y,
+                                 other_x, other_y, center_x, center_y,
+                                 zoom_percent);
+    }
+    for (i = 0U; i < count; ++i) {
+        if (!settlement_screen_point(globe, anchors_x[i], anchors_y[i],
+                                     center_x, center_y, zoom_percent,
+                                     &screen_x, &screen_y)) continue;
+        for (k = 0U; k < 5U; ++k) {
+            int offset;
+            offset = (int)k - 2;
+            ExgcCanvasPixel(canvas, (unsigned int)screen_x,
+                            (unsigned int)(screen_y + offset), 15U);
+            ExgcCanvasPixel(canvas, (unsigned int)(screen_x + offset),
+                            (unsigned int)screen_y, 15U);
+        }
+        ExgcCanvasPixel(canvas, (unsigned int)screen_x,
+                        (unsigned int)screen_y, 10U);
+    }
+}
+
 void WorldGenEXGCTile(ExgcCanvas *canvas, const WorldGenMap *map)
 {
     unsigned int x, y, source_x, source_y;
@@ -552,4 +726,125 @@ void WorldGenEXGCTileViewportHydrology(ExgcCanvas *canvas,
 #endif
     if (view_cells <= 64U)
         draw_sprite_demo(canvas, map, view_x, view_y, view_cells);
+}
+
+/* Integer-only settlement sketch anchored in stable half-metre coordinates. */
+void WorldGenEXGCTownOverlay(ExgcCanvas *canvas, const WorldGenMap *map,
+                             unsigned int view_x, unsigned int view_y,
+                             unsigned int view_cells, long city_x_half,
+                             long city_y_half, unsigned long seed,
+                             const WorldGenHydrology *hydrology,
+                             unsigned int river_index)
+{
+    unsigned int x, y, rings, ring, cell_x, cell_y;
+    long width, left, top, wx, wy, dx, dy, u, v, au, av, radius;
+    long gx, gy, modx, mody;
+    long rx0, ry0, rdx, rdy, rlength, cross, center_cross, bank_side;
+    unsigned long hash;
+    unsigned int color;
+    const WorldGenRiver *river;
+    const WorldGenRiverPoint *river_start, *river_end;
+    if (map == 0 || view_cells == 0U || map->cell_size_half_meters == 0U)
+        return;
+    ExgcCanvasPalette(canvas, 5U, 0x1ce7U);
+    ExgcCanvasPalette(canvas, 6U, 0x2f2aU);
+    ExgcCanvasPalette(canvas, 7U, 0x3f6dU);
+    ExgcCanvasPalette(canvas, 8U, 0x4fafU);
+    ExgcCanvasPalette(canvas, 9U, 0x0000U);
+    ExgcCanvasPalette(canvas, 10U, 0x7fffU);
+    ExgcCanvasPalette(canvas, 11U, 0x5ef7U);
+    width = (long)view_cells * map->cell_size_half_meters;
+    left = map->origin_x_half_meters +
+           (long)view_x * map->cell_size_half_meters;
+    top = map->origin_y_half_meters +
+          (long)view_y * map->cell_size_half_meters;
+    bank_side = 0L;
+    rdx = 0L; rdy = 0L; rlength = 0L;
+    if (hydrology != 0 && river_index < hydrology->river_count) {
+        river = &hydrology->rivers[river_index];
+        if (river->point_count > 1U &&
+            river->first_point + river->point_count <= hydrology->point_count) {
+            river_start = &hydrology->points[river->first_point +
+                                             river->point_count - 2U];
+            river_end = &hydrology->points[river->first_point +
+                                           river->point_count - 1U];
+            rx0 = river_start->x_half_meters;
+            ry0 = river_start->y_half_meters;
+            rdx = (river_end->x_half_meters - rx0) / 100L;
+            rdy = (river_end->y_half_meters - ry0) / 100L;
+            rlength = (rdx < 0L ? -rdx : rdx) +
+                      (rdy < 0L ? -rdy : rdy);
+            center_cross = ((city_x_half - rx0) / 100L) * rdy -
+                           ((city_y_half - ry0) / 100L) * rdx;
+            if (center_cross < 0L) bank_side = -1L;
+            else if (center_cross > 0L) bank_side = 1L;
+        }
+    }
+    rings = 2U + (unsigned int)((seed >> 4) % 3UL);
+    for (y = 0U; y < 192U; ++y) {
+        wy = top + (long)y * width / 192L;
+        for (x = 0U; x < 192U; ++x) {
+            wx = left + (long)x * width / 192L;
+            if (bank_side != 0L && rlength != 0L) {
+                cross = ((wx - rx0) / 100L) * rdy -
+                        ((wy - ry0) / 100L) * rdx;
+                /* Leave a 300 m open riverbank corridor and keep all
+                 * settlement blocks on the selected bank. */
+                if (cross * bank_side <= 3L * rlength) continue;
+            }
+            cell_x = (unsigned int)((wx - map->origin_x_half_meters) /
+                                    (long)map->cell_size_half_meters);
+            cell_y = (unsigned int)((wy - map->origin_y_half_meters) /
+                                    (long)map->cell_size_half_meters);
+            if (cell_x >= WORLDGEN_MAP_WIDTH || cell_y >= WORLDGEN_MAP_HEIGHT ||
+                map->cells[cell_y * WORLDGEN_MAP_WIDTH + cell_x] < 0)
+                continue;
+            dx = wx - city_x_half; dy = wy - city_y_half;
+            u = (dx * 7L + dy * 3L) / 8L;
+            v = (dy * 7L - dx * 3L) / 8L;
+            au = u < 0L ? -u : u; av = v < 0L ? -v : v;
+            radius = au + av;
+            if (radius < 320L) color = 5U;
+            else if (radius < 1100L) color = 6U;
+            else if (radius < 3400L) color = 7U;
+            else if (radius < 6200L) color = 8U;
+            else continue;
+            hash = (unsigned long)(u / 180L + 4096L) * 2654435761UL ^
+                   (unsigned long)(v / 180L + 4096L) * 2246822519UL;
+            if (radius > 4800L && hash % 11UL == 0UL) continue;
+            ExgcCanvasPixel(canvas, 24U + x, y, color);
+            for (ring = 0U; ring < rings; ++ring) {
+                long target;
+                target = 700L + (long)ring * 1050L;
+                if ((radius > target - 24L && radius < target + 24L) ||
+                    (au > target - 24L && au < target + 24L &&
+                     av < target / 2L))
+                    ExgcCanvasPixel(canvas, 24U + x, y, 9U);
+            }
+            if (au < 2600L &&
+                (u % 400L < 18L || v % 400L < 18L) &&
+                hash % 7UL != 0UL)
+                ExgcCanvasPixel(canvas, 24U + x, y, 9U);
+            gx = u / 180L; gy = v / 180L;
+            modx = u % 180L; mody = v % 180L;
+            if (modx < 0L) modx += 180L;
+            if (mody < 0L) mody += 180L;
+            if ((modx < 22L || modx > 158L) &&
+                (mody < 30L || mody > 150L)) {
+                hash = (unsigned long)(gx + 32768L) * 2654435761UL ^
+                       (unsigned long)(gy + 32768L) * 2246822519UL ^ seed;
+                if (hash % 5UL != 0UL)
+                    ExgcCanvasPixel(canvas, 24U + x, y,
+                        radius < 550L && hash % 17UL == 0UL ? 10U : 11U);
+            }
+            /* A smaller roadside settlement joined by a winding arterial. */
+            dx = u - 9000L; dy = v;
+            if (seed % 20UL != 0UL && dx > -1400L && dx < 1400L &&
+                dy - dx / 9L > -20L && dy - dx / 9L < 20L)
+                ExgcCanvasPixel(canvas, 24U + x, y, 9U);
+            if (dx > -900L && dx < 900L && dy % 500L < 22L &&
+                dy % 500L > -22L)
+                ExgcCanvasPixel(canvas, 24U + x, y, 9U);
+        }
+    }
 }

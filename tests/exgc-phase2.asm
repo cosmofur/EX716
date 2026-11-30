@@ -66,6 +66,10 @@ I commonDS.mc
 @PUSH 0x0000
 @POPI 0xf802
 
+# Enable framebuffer output (graphics mode is the supported initial mode).
+@PUSH 0x0040
+@POPI 0xf804
+
 @PUSH 0
 @ADM
 @END

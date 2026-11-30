@@ -26,6 +26,7 @@ typedef struct {
     unsigned long guest_overflow;
     int video_suspended;
     int video_display_active;
+    int video_display_terminal;
     VMConsoleGuestMode video_saved_guest_mode;
     int video_owns_guest_buffer;
     unsigned long video_frames;
@@ -53,8 +54,9 @@ void vm_console_flush_guest(VMConsole *console, FILE *stream);
 unsigned long vm_console_guest_overflow(const VMConsole *console);
 void vm_console_suspend_video(VMConsole *console);
 void vm_console_resume_video(VMConsole *console);
-/* Start uses normal-screen cursor save + CUP home; it never changes terminal
- * modes. prepare() must run once before each complete VIDEO frame. */
+/* On a TTY, start uses normal-screen cursor save + CUP home. When stdout is
+ * redirected, frames are written sequentially as raw SIXEL streams. Neither
+ * mode changes terminal modes. prepare() runs once per complete VIDEO frame. */
 int vm_console_video_display_start(VMConsole *console);
 int vm_console_video_display_prepare(VMConsole *console, unsigned pixel_width,
                                      unsigned pixel_height);

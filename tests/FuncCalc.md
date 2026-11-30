@@ -272,6 +272,74 @@ WHILE(TRUE,{KEY=GETKEY(FALSE); IF(KEY="Q",BREAK,COMMENT("no key"))})
 TTYCOOKED()
 ```
 
+### EXGC graphics
+
+From the repository root, run FuncCalc with host presentation enabled in a
+SIXEL-capable terminal:
+
+```sh
+CPUPATH=lib python3 cpu24.py -q -f --exgc-render tests/FuncCalc24.asm
+```
+
+Graphics calls draw on the hidden page so the visible image stays intact until
+`GFXFLIP()` requests a VBlank-synchronized swap. After the swap, the previous
+visible page becomes the draw page.
+
+```text
+GFXINIT()
+PALETTE(1,31)       # blue, RGB555
+PALETTE(2,992)      # green, RGB555
+GCLEAR(2)
+RECT(70,46,100,100,1)
+GFXFLIP()
+```
+
+`PIXEL(x,y,color)` draws one pixel. `LINE(x1,y1,x2,y2,color)` draws an
+inclusive-endpoint line, and `RECT(x,y,width,height,color)` draws an outline
+rectangle. Coordinates are zero-based on the 240×192 display; colors are
+palette indices 0..15. Out-of-range arguments report an error and leave the
+frame unchanged. `PALETTE(index,value)` sets one 16-bit RGB555+transparency
+palette word. `GFXINIT()` enables graphics, selects page A for display, and
+sets page B as the first draw page. `GFXFLIP()` waits for the requested swap
+to complete before returning.
+
+### EXGC sprites
+
+Sprites use fixed EXGC slots rather than heap-allocated pixel objects.
+`SPRITESIZE(8)` or `SPRITESIZE(16)` selects the global pattern size before
+defining patterns. `SPRITEDEF(pattern,pixels)` copies one hexadecimal digit per
+pixel, in row-major order, into fixed pattern RAM. The string must contain
+exactly 64 digits for 8×8 mode or 256 digits for 16×16 mode. Digits `0`–`9` and
+`A`–`F` (either case) represent palette indices; the runtime packs these into
+4bpp pattern data.
+
+`SPRITESET(slot,pattern,x,y)` writes a descriptor and makes it visible.
+`SPRITEMOVE(slot,x,y)` changes its position, `SPRITEFRAME(slot,pattern)` changes
+its pattern, `SPRITEHIDE(slot)` hides it, and `SPRITEATTR(slot,flags)` sets
+visibility/transform flags. Attribute bit 0 shows the sprite, bits 2 and 3
+flip horizontally/vertically, and bits 4–5 select clockwise rotation; bit 1 is
+reserved. `SPRITEMAGNIFY(1)` or `(2)` selects global magnification. Slots are
+0–31 and pattern indices are 0–351 in 8×8 mode or 0–87 in 16×16 mode. Sprite
+coordinates currently accept on-screen positions (`x=0..239`, `y=0..191`).
+Set palette bit 15 to make that color transparent in sprites; framebuffer
+pixels remain opaque.
+
+```text
+GFXINIT()
+SPRITESIZE(8)
+PALETTE(0,32768)      # transparent sprite pixel
+PALETTE(1,31)         # blue
+SPRITEDEF(0,"0001100000111100011111101111111111111111011111100011110000011000")
+GCLEAR(2)
+SPRITESET(0,0,116,92)
+GFXFLIP()
+SPRITEMOVE(0,120,96)
+GFXFLIP()
+SPRITEHIDE(0)
+GFXFLIP()
+QUIT
+```
+
 ### `IF(condition, true-expression, false-expression)`
 
 Evaluates the numeric condition and then evaluates only the selected branch.

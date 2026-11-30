@@ -76,6 +76,40 @@ static void print_distance_half(unsigned long half_meters)
         print_distance(whole_meters);
 }
 
+static int viewer_city_anchor(const WorldGenHydrology *hydrology,
+                              unsigned int index, unsigned long seed,
+                              long *anchor_x, long *anchor_y)
+{
+    const WorldGenRiver *river;
+    const WorldGenRiverPoint *land, *sea;
+    long flow_x, flow_y, length, side;
+    if (hydrology == 0 || index >= hydrology->river_count) return 0;
+    river = &hydrology->rivers[index];
+    if ((river->terminal != WORLDGEN_RIVER_END_SEA &&
+         river->terminal != WORLDGEN_RIVER_END_POND) ||
+        (river->terminal == WORLDGEN_RIVER_END_SEA &&
+         river->point_count < 2U) ||
+        river->point_count == 0U ||
+        river->first_point + river->point_count > hydrology->point_count)
+        return 0;
+    sea = &hydrology->points[river->first_point + river->point_count - 1U];
+    if (river->terminal == WORLDGEN_RIVER_END_POND) {
+        *anchor_x = sea->x_half_meters;
+        *anchor_y = sea->y_half_meters;
+        return 1;
+    }
+    land = &hydrology->points[river->first_point + river->point_count - 2U];
+    flow_x = sea->x_half_meters - land->x_half_meters;
+    flow_y = sea->y_half_meters - land->y_half_meters;
+    length = (flow_x < 0L ? -flow_x : flow_x) +
+             (flow_y < 0L ? -flow_y : flow_y);
+    if (length == 0L) return 0;
+    side = (seed & 1UL) != 0UL ? 1L : -1L;
+    *anchor_x = land->x_half_meters - side * flow_y * 5000L / length;
+    *anchor_y = land->y_half_meters + side * flow_x * 5000L / length;
+    return 1;
+}
+
 static int interactive_view(const uint8_t *video, ExgcCanvas *canvas,
                             const WorldGenGlobe *globe,
                             const WorldGenHydrology *hydrology,
@@ -93,6 +127,9 @@ static int interactive_view(const uint8_t *video, ExgcCanvas *canvas,
     unsigned int view_offset;
     unsigned int pond_count;
     unsigned int river_index;
+    unsigned int city_index;
+    long city_x_half, city_y_half;
+    int town_active;
     long globe_row;
     long pan_step_half;
     long globe_width;
@@ -105,10 +142,18 @@ static int interactive_view(const uint8_t *video, ExgcCanvas *canvas,
     terminal_raw = 1;
     (void)atexit(restore_terminal);
     pond_count = 0U;
+    city_index = hydrology->river_count;
+    city_x_half = 0L;
+    city_y_half = 0L;
+    town_active = 0;
     for (river_index = 0U; river_index < hydrology->river_count;
          ++river_index) {
         if (hydrology->rivers[river_index].terminal ==
             WORLDGEN_RIVER_END_POND) ++pond_count;
+        if (city_index == hydrology->river_count &&
+            viewer_city_anchor(hydrology, river_index, globe->seed,
+                               &city_x_half, &city_y_half))
+            city_index = river_index;
     }
     fputs("\033[?25l", stdout);
     for (;;) {
@@ -132,19 +177,24 @@ static int interactive_view(const uint8_t *video, ExgcCanvas *canvas,
             WorldGenEXGCTileViewportHydrology(canvas, map, hydrology,
                                                view_offset, view_offset,
                                                view_cells);
+            if (town_active)
+                WorldGenEXGCTownOverlay(canvas, map, view_offset, view_offset,
+                                        view_cells, city_x_half, city_y_half,
+                                        globe->seed, hydrology, city_index);
             printf("\033[H\033[2KMAP ");
             print_distance_half((unsigned long)view_cells * scale_half);
             putchar('x');
             print_distance_half((unsigned long)view_cells * scale_half);
             printf(" | ");
             print_distance_half(scale_half);
-            printf("/cell | %s | %u rivers %u ponds | WASD +/- Q\n",
+            printf("/cell | %s%s | %u rivers %u ponds | WASD +/- C town Q\n",
                    scale_half >= 20000U ? "GEOGRAPHY" :
                    scale_half >= 2000U ? "REGION" :
                    scale_half >= 200U ? "CITY SCALE" :
                    scale_half >= 60U ? "CITY DETAIL SCALE" :
                    scale_half >= 20U ? "STREET SCALE" :
                    scale_half >= 4U ? "BUILDING SCALE" : "SPRITE SCALE DEMO",
+                   town_active ? " / SETTLEMENT" : "",
                    hydrology->river_count, pond_count);
         } else {
             view_cells = WORLDGEN_MAP_WIDTH;
@@ -156,18 +206,57 @@ static int interactive_view(const uint8_t *video, ExgcCanvas *canvas,
             center_y = (unsigned int)globe_row;
             WorldGenEXGCGlobeView(canvas, globe, center_x, center_y,
                                   *zoom_percent);
+            WorldGenEXGCSettlementOverview(canvas, globe, hydrology,
+                                           center_x, center_y, *zoom_percent);
             printf("\033[H\033[2KGLOBE ");
             print_distance(38400000UL * 100UL / *zoom_percent);
             putchar('x');
             print_distance(19200000UL * 100UL / *zoom_percent);
             printf(" | 300km/source cell | %u rivers %u ponds | "
-                   "GEOGRAPHY | WASD +/- Q\n",
+                   "GEOGRAPHY | WASD +/- C town Q\n",
                    hydrology->river_count, pond_count);
         }
         if (exgc_device_render(video, 3, 2, write_output, stdout) != EXGC_SIXEL_OK ||
             fflush(stdout) != 0) return 1;
         key = getchar();
         if (key == 'q' || key == 'Q') break;
+        if (key == 'c' || key == 'C') {
+            if (!town_active) {
+                long candidate_x, candidate_y, dx, dy, distance;
+                long nearest_distance;
+                unsigned int candidate_index;
+                nearest_distance = 0x7fffffffL;
+                for (candidate_index = 0U;
+                     candidate_index < hydrology->river_count;
+                     ++candidate_index) {
+                    if (!viewer_city_anchor(hydrology, candidate_index,
+                                            globe->seed, &candidate_x,
+                                            &candidate_y)) continue;
+                    dx = candidate_x - *center_x_half_meters;
+                    while (dx < -38400000L) dx += 76800000L;
+                    while (dx >= 38400000L) dx -= 76800000L;
+                    dy = candidate_y - *center_y_half_meters;
+                    distance = (dx < 0L ? -dx : dx) +
+                               (dy < 0L ? -dy : dy);
+                    if (distance < nearest_distance) {
+                        nearest_distance = distance;
+                        city_index = candidate_index;
+                        city_x_half = candidate_x;
+                        city_y_half = candidate_y;
+                    }
+                }
+            }
+            town_active = !town_active;
+            if (town_active && city_index < hydrology->river_count) {
+                *center_x_half_meters = city_x_half;
+                *center_y_half_meters = city_y_half;
+                *zoom_percent = 500000U; /* broad settlement view */
+            } else if (!town_active) {
+                *center_x_half_meters = 0L;
+                *center_y_half_meters = 0L;
+                *zoom_percent = 100U;
+            }
+        }
         pan_step_half = view_cells <= 64U ? 2L : (long)scale_half * 16L;
         if (key == '+' || key == '=') {
             if (*zoom_percent < 60000000U)

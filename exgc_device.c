@@ -106,8 +106,8 @@ EXGCMMIOResult exgc_device_write_word(uint8_t *segment_memory,
             write_le16(segment_memory, offset, (uint16_t)(page | (page << 1)));
         }
     } else if (offset == EXGC_VIDEO_MODE) {
-        /* Only the sprite enable is implemented; framebuffer remains visible. */
-        write_le16(segment_memory, offset, (uint16_t)(value & 0x0010u));
+        /* Graphics is the only display mode implemented so far. */
+        write_le16(segment_memory, offset, (uint16_t)(value & 0x0050u));
     } else if (offset == EXGC_SPRITE_CONTROL) {
         /* Enable, size, magnification and active descriptor count. */
         write_le16(segment_memory, offset, (uint16_t)(value & 0x3f07u));
@@ -129,6 +129,11 @@ void exgc_device_compose(const uint8_t *memory, uint8_t *framebuffer)
     unsigned slots = EXGC_SPRITE_PATTERN_BYTES / slot_bytes;
     int sprite;
 
+    /* Display disable blanks output without changing either video page. */
+    if (!(mode & 0x0040u)) {
+        memset(framebuffer, 0, EXGC_FRAMEBUFFER_BYTES);
+        return;
+    }
     memcpy(framebuffer, memory + ((memory[EXGC_VIDEO_PAGE] & 1u) ?
            EXGC_FRAMEBUFFER_B : EXGC_FRAMEBUFFER_A), EXGC_FRAMEBUFFER_BYTES);
     if (!(mode & 0x10u) || !(control & 1u)) return;

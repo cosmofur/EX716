@@ -1901,3 +1901,132 @@ libraries, runtime libraries, and DiskOS. The requested refresh is complete.
   before macro expansion. Nested `loadfile()` calls now restore the caller's
   source context. No verification run yet; inspect the diagnostic on the
   original failing assembly next.
+
+## EXGC display enable (2026-11-25)
+
+- Implemented `VIDEO_MODE` bit 6 as display enable in native device handling
+  and the Python MMIO fallback. Reset leaves output disabled; composition is
+  blank while disabled without modifying either framebuffer. Bit 4 sprite
+  enable remains supported; unsupported mode bits are masked out. Timing/page
+  behavior is unchanged.
+- Updated EXGC spec, CPU24 render fixture, device/sprite/MMIO/phase-2 tests.
+  `make test` passes, including 12 selected-page render checks. Scoped
+  `git diff --check` passes; repository-wide diff check still reports existing
+  trailing whitespace in the unrelated modified `lib/fpmath.ld`.
+- Modified files for this milestone: `exgc_device.c`, `cpu_base.py`, `EXGC.md`,
+  `tests/exgc-phase2.asm`, `tests/test_exgc_cpu24.py`,
+  `tests/test_exgc_device.c`, `tests/test_exgc_phase2_validation.py`, and
+  `tests/test_exgc_sprites.c`. Note `cpu_base.py` is an existing untracked
+  worktree file.
+
+## EXGC double-buffer demo (2026-11-25)
+
+- Added `tests/exgc-double-buffer.asm`, a direct CPU24 guest program that
+  prepares green pages with centered blue 100x100 and 50x50 boxes, alternates
+  them with VBlank-synchronized page requests for 50 cycles, then clears both
+  pages and disables output. The hold loop gives `--exgc-render` time to show
+  each selected page.
+- Direct command `CPUPATH=lib python3 cpu24.py -q -f
+  tests/exgc-double-buffer.asm` resolves all symbols and exits normally. A
+  redirected `--exgc-render` attempt correctly failed because in-place display
+  requires terminal stdout; run the documented command in a SIXEL-capable
+  terminal for visual presentation. No Python test harness was added.
+
+- Follow-up after visual review: replaced the small box's odd-address packed
+  word fill with the established per-pixel nibble-preserving routine to remove
+  its stray edge stripe. Added `timetool.ld` and 100 ms `SleepMilli` holds;
+  calibrates while page A is already enabled. `--exgc-render` was also found
+  to render synchronously every million retired instructions without a
+  wall-clock cap; it now emits at most 10 frames/sec, leaving VBlank/page
+  timing independent. Updated the integration note. `make test` passes after
+  the native refresh change; direct CPU24 demo execution was rerun.
+
+## FuncCalc EXGC built-ins (2026-11-25)
+
+- Added parsed-call names and dispatch for `GFXINIT`, `GCLEAR`, `PIXEL`,
+  `LINE`, `RECT`, `PALETTE`, and `GFXFLIP` in `tests/FuncCalcCore.asm`.
+  Intended semantics: draw on hidden page, line/outline-rect primitives,
+  RGB555 palette writes, and a blocking VBlank flip that alternates draw page.
+- Updated FuncCalc `HELP` and `tests/FuncCalc.md` with API and direct
+  `cpu24.py --exgc-render` launch example. No tests were run in this milestone;
+  next step is assemble/run FuncCalc and correct any macro or call-stack issues.
+
+## FuncCalc graphics sample programs (2026-11-25)
+
+- Added `tests/funcalc/graphics-primitives.fc`, `graphics-pattern.fc`, and
+  `graphics-pages.fc`, plus a README with direct CPU24 command-line usage and
+  interactive page-flip instructions. These demonstrate the new built-ins;
+  no tests were run.
+
+## FuncCalc variable table growth fix (2026-11-25)
+
+- Traced the reported crash at the 21st local variable to symbol-table growth:
+  `HeapResizeObject` can relocate the table, but `FCFindOrAllocSlotInTable`
+  refreshed only `VarTablePtr`, leaving frame table pointers stale. It now
+  refreshes the current and global frame owner pointers when they reference
+  the relocated table.
+- Modified `tests/FuncCalcCore.asm`. No assembly or runtime verification run;
+  next step is to reproduce with a function that declares/accesses at least
+  21 locals, then verify globals beyond 20 as well.
+
+## FuncCalc assembly local scratch limit (2026-11-25)
+
+- User's trace showed unresolved `Var21` during assembly evaluation at the
+  `@EndLocals` in `FCBuiltinLineParsed`, whose scope uses 24 locals. The
+  assembly soft-stack local macros require one global `VarN` scratch label
+  per local in a scope; `commonDS.mc` supplies only `Var01..Var20`.
+- Added `Var21..Var24` storage in both CPU24 and legacy FuncCalc data blocks.
+  The prior runtime table-pointer fix addresses a separate 21st user-variable
+  growth issue. No assembly/run performed; verify both compile and execution.
+- Reproduced the user's graphics-pattern invocation. It faults with CPU24
+  error 586 (`Segment value exceeds 8 bits`) at the first DS soft-stack push,
+  so the black frame is the EXGC disabled-display composition. `FuncCalc24.asm`
+  was changed to initialize a DS-local stack root before the first function
+  call. That change did not resolve runtime execution. Further listing
+  inspection showed FuncCalc's assembled code extends beyond 64 KiB; automatic
+  banking annotations were added to the tail functions. A source audit found
+  and fixed a missing `@ENDFUNCTION` after `FCClearVarTable`, which had captured
+  the parser entry points in the same function. The direct graphics-pattern
+  run still fails with `Unknown OptCode 188 at address e9b7`, and the existing
+  `test_funccalc24.py --fast` runner likewise fails before the `FC>` prompt.
+  Next: inspect autobank relocation/call targets and the DS-stack initialization
+  together; do not consider FuncCalc graphics verified until execution reaches
+  the REPL and the example renders.
+
+## EXGC redirected SIXEL capture (2026-11-25)
+
+- Removed the terminal-only restriction from explicit EXGC display startup.
+  TTY output still uses save/home/re-home/restore cursor controls and viewport
+  checks; redirected stdout now emits sequential SIXEL frames without terminal
+  cursor controls or viewport checks. Build `make` passes. Direct
+  `tests/exgc-phase2.asm` execution with `--exgc-render > /tmp/... 2> /tmp/...`
+  exits normally and the capture contains a valid SIXEL DCS stream.
+- FuncCalc remained faulty during this debugging pass. `--trace-tail` traced
+  the original invalid opcode to a `POPS` byte overwritten at a cross-bank
+  target inside `__DSS_MOVE_HW_SS`; the trace showed CS0 code in the autobank
+  veneer area. Starting FuncCalc in CS1 avoided that location but collided with
+  DS1 application data, so the source now starts in CS2. The fast graphics run
+  no longer reports the original invalid opcode but did not reach `FC>` and
+  rendered repeated frames; the interactive `test_funccalc24.py --fast` check
+  timed out before its first prompt. Continue tracing startup/entry bank and
+  stack initialization; do not call FuncCalc fixed yet.
+
+## FuncCalc redirected graphics run and clean exit (2026-11-25)
+
+- The screenshot's completed image followed by many `FC>` prompts came from
+  the REPL reading the final `QUIT` as an unknown atom, then repeatedly reading
+  empty strings at EOF. The `QUIT`/`EXIT` keyword comparison in `FCHandleLine`
+  was replaced with exact character checks against the uppercased input. A
+  direct `QUIT` run now prints `Bye.` and `Normal Exit:`.
+- Kept FuncCalc application code in CS2, separate from its DS1 data and away
+  from the CS0 autobank veneer region. `FC_TARGET_EXIT` now leaves segmented
+  mode enabled through `END`; disabling it first made the end instruction
+  execute from the wrong code bank. The missing `@ENDFUNCTION` after
+  `FCClearVarTable` remains fixed.
+- The full graphics-pattern run via `python3 ../cpu24.py -q -f --exgc-render
+  FuncCalc.asm < funcalc/graphics-pattern.fc > /tmp/funcalc-final.sixel
+  2> /tmp/funcalc-final.log` exits normally, reports four EXGC refreshes, and
+  writes the SIXEL image. Guest prompts are buffered while video owns the
+  terminal and flush after the image; the prompt count reflects input lines,
+  not an EOF loop. `make` and scoped `git diff --check` pass. The standalone
+  interactive regression was not rerun after these fixes.

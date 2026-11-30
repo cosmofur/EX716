@@ -29,7 +29,7 @@ int main(void) {
     descriptor(m, 2, -1, -1, 0, 1);
     descriptor(m, 3, 20, 20, 352, 1);
     assert(exgc_device_write_word(m, EXGC_VIDEO_MODE, 0xffff) == EXGC_MMIO_HANDLED);
-    assert(exgc_device_read_word(m, EXGC_VIDEO_MODE, &v) == EXGC_MMIO_HANDLED && v == 0x10);
+    assert(exgc_device_read_word(m, EXGC_VIDEO_MODE, &v) == EXGC_MMIO_HANDLED && v == 0x50);
     assert(exgc_device_write_word(m, EXGC_SPRITE_CONTROL, 0xffff) == EXGC_MMIO_HANDLED);
     assert(exgc_device_read_word(m, EXGC_SPRITE_CONTROL, &v) == EXGC_MMIO_HANDLED && v == 0x3f07);
     exgc_device_write_word(m, EXGC_SPRITE_CONTROL, 0x0401);
@@ -85,7 +85,7 @@ int main(void) {
     descriptor(m, 0, -7, -7, 0, 0x11);
     exgc_device_compose(m, out);
     assert(pixel(out, 0, 0) == 2); /* rotated and clipped bottom-right */
-    exgc_device_write_word(m, EXGC_VIDEO_MODE, 0);
+    exgc_device_write_word(m, EXGC_VIDEO_MODE, 0x40); /* display on, sprites off */
     exgc_device_compose(m, out);
     assert(pixel(out, 10, 10) == 6);
     free(out); free(m); return 0;

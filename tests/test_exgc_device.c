@@ -63,11 +63,29 @@ int main(void)
     assert(value == 0x801f);
 
     assert(exgc_device_write_word(memory, EXGC_VIDEO_PAGE, 0) == EXGC_MMIO_HANDLED);
+    /* Reset leaves display output disabled, but framebuffers remain writable. */
+    memory[EXGC_FRAMEBUFFER_A] = 0x12;
     assert(exgc_device_render(memory, 1, 1, capture_write, &first) == EXGC_SIXEL_OK);
+    assert(exgc_device_write_word(memory, EXGC_VIDEO_MODE, 0x0040) == EXGC_MMIO_HANDLED);
+    assert(exgc_device_render(memory, 1, 1, capture_write, &second) == EXGC_SIXEL_OK);
+    assert(first.hash != second.hash);
     memory[EXGC_FRAMEBUFFER_B] = 0x10; /* first pixel of B uses palette entry 1 */
     assert(exgc_device_write_word(memory, EXGC_VIDEO_PAGE, 2) == EXGC_MMIO_HANDLED);
+    second.bytes = 0; second.hash = 2166136261UL;
     assert(exgc_device_render(memory, 1, 1, capture_write, &second) == EXGC_SIXEL_OK);
-    assert(first.bytes != 0 && second.bytes != 0 && first.hash != second.hash);
+    assert(second.bytes != 0 && second.hash != 2166136261UL);
+    /* Disabling blanks composition but preserves page contents and selection. */
+    assert(exgc_device_write_word(memory, EXGC_VIDEO_MODE, 0) == EXGC_MMIO_HANDLED);
+    assert(exgc_device_read_word(memory, EXGC_VIDEO_MODE, &value) == EXGC_MMIO_HANDLED);
+    assert(value == 0);
+    assert(memory[EXGC_FRAMEBUFFER_B] == 0x10);
+    first.bytes = 0; first.hash = 2166136261UL;
+    assert(exgc_device_render(memory, 1, 1, capture_write, &first) == EXGC_SIXEL_OK);
+    assert(first.hash != second.hash);
+    assert(exgc_device_write_word(memory, EXGC_VIDEO_MODE, 0x0040) == EXGC_MMIO_HANDLED);
+    first.bytes = 0; first.hash = 2166136261UL;
+    assert(exgc_device_render(memory, 1, 1, capture_write, &first) == EXGC_SIXEL_OK);
+    assert(first.bytes == second.bytes && first.hash == second.hash);
     free(memory);
     return 0;
 }

@@ -175,6 +175,9 @@ M POP32I(VV) @PUSH %1+2 @POPS @POPI %1 @PUSH %2+2 @POPS @POPI %2
 M POP32II(V) @PUSHI %1 @ADD 2 @POPS @PUSHI %1 @POPS
 # PUSH32I(V) Pushing 32 bit word by passing name of lower word. LOW, High push
 M PUSH32I(V) @PUSHI %1 @PUSHI %1+2
+# PUSH32I(A) Push immediate 32 word to stack
+M PUSH32(A) @Insert32(AA) V1_%0 %1 @PUSH32I(V) V1_%0
+
 # Push 32 value based on ptr to word rather than address of word.
 M PUSH32II(V) @PUSHII %1 @PUSHI %1 @ADD 2 @PUSHS
 ? CPU24_SEGMENTED

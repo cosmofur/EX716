@@ -156,9 +156,9 @@ No autonomous sprite animation engine is planned. Software animates sprites by c
 ## 6. Proposed control register map
 
 **Implementation status:** `VIDEO_TIMING`, `VIDEO_FRAME`, `VIDEO_PAGE`, the
-palette, and the sprite enable/size/magnification/count controls described
-below are implemented. Other listed register behavior remains proposed or
-reserved until its respective device phase.
+palette, display enable, and the sprite enable/size/magnification/count
+controls described below are implemented. Other listed register behavior
+remains proposed or reserved until its respective device phase.
 
 | Offset | Name | Access | Purpose |
 |---|---|---|---|
@@ -227,10 +227,14 @@ page change, advances timing, or increments `VIDEO_FRAME`.
 | 7 | Enable raster interrupts (reserved initially) |
 | 8–15 | Reserved |
 
-The initial implementation supports only bit 4 (sprite enable); the other
-`VIDEO_MODE` bits read as zero and ignore writes. The native framebuffer remains
-visible without a display-enable bit. The initial implementation need only
-support resolution code 0. Resolution code 1 is a planned extension whose buffer locations are already fixed by this specification. Unsupported mode selections must have a defined fallback/error behavior before release.
+The initial implementation supports display type 0 (graphics), bit 4 (global
+sprite enable), and bit 6 (display enable). Other display types, resolution
+codes, and mode bits read as zero and ignore writes. Reset leaves display
+output disabled; software enables it by setting bit 6. When disabled, host
+composition returns a blank frame without changing framebuffer memory, page
+selection, palette, or timing. Page flips and timing continue while output is
+disabled. Resolution code 1 is a planned extension whose buffer locations are
+already fixed by this specification.
 
 ### 6.4 `SPRITE_CONTROL` (`F808`)
 

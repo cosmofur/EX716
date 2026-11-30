@@ -12,20 +12,36 @@ G FP_SUB
 G FP_MUL
 G FP_DIV
 G FP_CMP
+G FP2S
+G U32TOFP
+G I32TOFP
+G U16TOFP
+G I16TOFP
 
 G MUL24X24U
 G FP32_EXTRACT_PRODUCT
 G FP2S_NORMALIZE_DECIMAL
+G CalculateFixedLength
+G CalculateScientificLength
+G FP2S_FORMAT_FIXED
+G FP2S_FORMAT_SCIENTIFIC
+G FP2S_ROUND_DIGITS
+G FP2S_TRIM_DIGITS
+
 
 = FP_INVALID     0x0001
 = FP_DIVZERO     0x0002
 = FP_OVERFLOW    0x0004
 = FP_UNDERFLOW   0x0008
 = FP_INEXACT     0x0010
+= ERROR_INFINITY_CODE -4
 = ERROR_NAN_CODE -3
 = ERROR_INVALID_VALUE -2
 = ERROR_INVALID_SIZE -1
 = SPECIAL_VALUE 0xfffe
+= FIXED 0x8000
+= SCIENTIFIC 0x9000
+
 
 
 :FP32_CONST_0      # Constant floating point 0
@@ -58,6 +74,8 @@ G FP32_CONST_HALF G FP32_CONST_10 G FP32_CONST_100 G FP32_CONST_10K
 G FP32_CONST_POW8 G FP32_CONST_POW8 G FP32_CONST_POW16 G FP32_CONST_POW32
 :FP_Status 0
 G FP_Status
+G FP2S_CLEAR_WORKSPACE
+G FP2S_EXTRACT_DIGITS
 
 # ===========================================================
 # Function : FP32_UNPACK
@@ -1279,8 +1297,9 @@ G FP_Status
          @POP32I(V) Quotient
       @ENDIF
       @IF_NEQ_AV 26 Index
-         @Call32(V) SHL32_1 Remainder
-         @POP32I(V) Remainder
+         @PUSHI Remainder
+         @SHL 
+         @POPI Remainder
       @ENDIF
    @Next Index
 
@@ -1319,7 +1338,8 @@ G FP_Status
 :Here
 =FPW_Sticky Here-FPWorkSpace
 0
-
+:Here
+=FPW_Size Here-FPWorkSpace
 
 
 
@@ -1334,117 +1354,174 @@ G FP_Status
     @Local Sign
     @Local Exponent
     @Local32 Fraction
-    @Local32 Mantissa
-    @Local OutputLength
+    @Local DecExp
     @Local StrPtr
-    @Local BinaryExponent
+    @Local DigitCount
+    @Local FormatMode
+    @Local OutputLength
 
-    @POPI MaxStrSize
-    @POPI String
-    @MV2V String StrPtr
+    @POPI2 MaxStrSize String
     @POP32I(V) FPIn
 
+    # Validate
     @MA2V ERROR_INVALID_VALUE ReturnCode
 
-    @IF_EQ_AV 0 MaxStrSize       
+    @IF_EQ_AV 0 String
        @JMP FP2S_EXIT
     @ENDIF
-    @PUSH 0
-    @STOREBI String
 
-    # Sign = FPIn.bit[31]
+    @PUSHI MaxStrSize
+    @IF_LT_A 2
+       @POPNULL
+       @MA2V ERROR_INVALID_SIZE ReturnCode
+       @JMP FP2S_EXIT
+    @ENDIF
+    @POPNULL
+    
+    @PUSH 0
+    @POPII String    # Null String
+
+    # Classify Input
     @PUSHI FPIn+2
     @AND 0x8000
-    @IF_ZERO
-       @MA2V 0 Sign
-    @ELSE
-       @MA2V 1 Sign
-    @ENDIF
+    @IF_NOTZERO  @MA2V 1 Sign @ELSE @MA2V 0 Sign @ENDIF
+    @POPNULL
 
-    # exponent = FPIn.bit[23:30]
     @PUSHI FPIn+2
-    @SHRN 7    
-    @AND 0xff
+    @AND 0x7f80    # Bits 23:30 of high word
+    @SHRN 7
     @POPI Exponent
-    #
-    # fraction FPIn.bit[0:22]
-    # all of FPIn Low word and 6 bits of FPIN High
-    @MV2V FPIn Fraction
+
+    @PUSHI FPIn
+    @POPI Fraction   # All of low word
     @PUSHI FPIn+2
-    @AND 0x7f
+    @AND 0x7f        # Bits 16:22 of high word
     @POPI Fraction+2
-    #
+
     @IF_EQ_AV 255 Exponent
-        @PUSHI Fraction
-        @ORI Fraction+2
-        @IF_NOTZERO
-           @MA2V ERROR_NAN_CODE ReturnCode
-        @ELSE
-           @MA2V ERROR_NAN_CODE ReturnCode
-        @POPNULL
-        @JMP FP2S_EXIT
-     @ENDIF
-     # Zero
-     @IF_EQ_AV 0 Exponent
-        @PUSHI Fraction
-        @ORI Fraction+2
-        @IF_ZERO
-           @POPNULL
+       @Call32(VA) CMP32U Fraction $$$0
+       @IF32_NE
+          @MA2V ERROR_NAN_CODE ReturnCode
+       @ELSE
+          @MA2V ERROR_INFINITY_CODE ReturnCode
+       @ENDIF
+       @JMP FP2S_EXIT
+    @ENDIF
+    # Handle Zero
+    @IF_EQ_AV 0 Exponent
+       @Call32(VA) CMP32U Fraction $$$0
+       @IF32_EQ
            @IF_NEQ_AV 0 Sign
-              @MA2V 2 OutputLength    # -0
+              @MA2V 2 OutputLength
            @ELSE
-              @MA2V 1 OutputLength     # 0
+              @MA2V 1 OutputLength
            @ENDIF
            @PUSHI OutputLength
            @ADD 1
            @IF_GT_V MaxStrSize
-              @MA2V ERROR_INVALID_SIZE ReturnCode
-              @JMP FP2S_EXIT
+               @POPNULL
+               @MA2V ERROR_INVALID_SIZE ReturnCode
+               @JMP FP2S_EXIT
            @ENDIF
-           #
-           @MV2V String StrPtr
-           #
-           @IF_NEQ_AV 0 Sign
-               @PUSH "-\0"
-               @STOREBI StrPtr
-               @INCI StrPtr
-           @ENDIF
-           @PUSH "0\0"
-           @STOREBI StrPtr
-           @INCI StrPtr
-           @PUSH 0
-           @STOREBI StrPtr
-           @MV2V OutputLength ReturnCode
-           @JMP FP2S_EXIT
-        @ELSE
            @POPNULL
-        @ENDIF
-     @ENDIF
-     #
-     # Normal or subnormal numbers
-     @IF_EQ_AV 0 Exponent
-         @M32V2V Fraction Mantissa
-         @MA2V -149 BinaryExponent
-     @ELSE
-         @MA2V 0 Mantissa        # low word is always zero
-         @PUSHI Fraction+2
-         @AND 0x80
-         @POPI Mantissa+2        # High word just top bit of first byte in fraction
-         @PUSHI Exponent
-         @SUB 150
-         @POPI BinaryExponent
-     @ENDIF
+           @MV2V String StrPtr
 
-     # Workhorse function
-     @PUSH32I(V) Mantissa @PUSHI BinaryExponent
-:FP2S_EXIT
+           @IF_NEQ_AV 0 Sign
+              @PUSH "-\0"
+              @STOREBII StrPtr
+             @INCI StrPtr
+          @ENDIF
+          @PUSH "0\0"
+          @POPII StrPtr
+          @MV2V OutputLength ReturnCode
+          @JMP FP2S_EXIT
+       @ENDIF
+    @ENDIF
+    
+    # Clear Sign bit
+    @PUSHI FPIn+2
+    @AND 0x7fff
+    @POPI FPIn+2
+
+    # Normalize FPIn in range [1.0, 10.0)
+    @Call32(V) FP2S_NORMALIZE_DECIMAL FPIn
+    @POPI DecExp
+    @POP32I(V) FPIn
+
+    # Extrat significan decimal digits
+    @Call(A) FP2S_CLEAR_WORKSPACE FPWorkSpace
+    @Call32(VA16) FP2S_EXTRACT_DIGITS FPIn FPWorkSpace
+
+    # Workspace countains upto 9 significan digits, digit count gurad digts, sticky flag
+
+    @Call(A) FP2S_ROUND_DIGITS FPWorkSpace
+
+    # If rounding may cause decimal exponent increase 9.999999 -> 1.00000E1
+    @IF_NOTZERO
+       @INCI DecExp
+    @ENDIF
+    @POPNULL
+
+    # Remove Insignificat trailing zeros
+    @Call(A) FP2S_TRIM_DIGITS FPWorkSpace
+
+    @PUSHI FPWorkSpace+FPW_DigitCount
+    @POPI DigitCount
+
+    # Determin output format
+    @Call(VV) CalculateFixedLength DigitCount DecExp
+
+    @IF_LE_A 10
+       @MA2V FIXED FormatMode
+       @POPI OutputLength
+    @ELSE
+       @POPNULL
+       @MA2V SCIENTIFIC FormatMode
+       @Call(V) CalculateScientificLength DigitCount
+       @POPI OutputLength
+    @ENDIF
+
+    @IF_NEQ_AV 0 Sign
+       @INCI OutputLength
+    @ENDIF
+    
+    # Validate output buffer
+    @PUSHI OutputLength
+    @ADD 1
+    @IF_GT_V MaxStrSize
+       @POPNULL
+       @MA2V ERROR_INVALID_SIZE ReturnCode
+       @JMP FP2S_EXIT
+    @ENDIF
+    @POPNULL
+
+    # Generate output string
+    @MV2V String StrPtr
+    @IF_NEQ_AV 0 Sign
+       @PUSH "-\0"
+       @POPII StrPtr
+       @INCI StrPtr
+    @ENDIF
+    
+    @IF_EQ_AV FIXED FormatMode
+       @Call(VVA) FP2S_FORMAT_FIXED StrPtr DecExp FPWorkSpace
+    @ELSE
+       @Call(VVA) FP2S_FORMAT_SCIENTIFIC StrPtr DecExp FPWorkSpace
+    @ENDIF
+
+    @MV2V OutputLength ReturnCode
+    :FP2S_EXIT
+    @PUSHI ReturnCode
+@EndLocals
+@POPRETURN
+@RET    
 @ENDFUNCTION
 
 
 
 
 # ==========================================
-# FP2S_CLEAR_WORKSPACE
+# FP2S_CLEAR_WORKSPACE(FPWorkspace)
 #
 # Clears all 17 bytes of FPWorkspace.
 #
@@ -1466,18 +1543,150 @@ G FP_Status
     @Local Ptr
     @Local Count
 
-    @MA2V FPWorkSpace Ptr
-    @ForIA2B Count 0 17
+    @POPI Ptr
+
+    
+    @ForIA2B Count 0 FPW_Size
         @PUSH 0
-        @STOREBI Ptr
+        @STOREBII Ptr
         @INCI Ptr
     @Next Count
 
+
     @EndLocals
     @POPRETURN
-    @PUSH 0
     @RET
 @ENDFUNCTION
+# ==================================================
+# FP2S_EXTRACT_DIGITS(FPIn, WorkSpace)
+# ==================================================
+@FUNCTION FP2S_EXTRACT_DIGITS
+:FP2S_EXTRACT_DIGITS
+@PUSHRETURN
+@Locals
+   @Local32 FPIn
+   @Local32 Low
+   @Local WorkSpace
+   @Local ShiftVal
+   @Local ShiftRev
+   @Local Index
+   @Local Carry
+   @Local DigitPtr
+=High Low+2
+
+   @POPI WorkSpace
+   @POP32I(V) FPIn
+
+   @PUSHI FPIn+2
+   @SHRN 7
+   @AND 0xff
+   @SUB 122
+   @POPI ShiftVal
+
+   @MV2V FPIn Low
+   @PUSHI FPIn+2
+   @AND 0x7f
+   @OR 0x80
+   @POPI High
+
+   # High = ( High << Shift) | (Low >> (16 - Shift))
+   @PUSHI High
+   @ForIA2V Index 0 ShiftVal
+      @SHL
+   @Next Index
+   @PUSH 16
+   @SUBI ShiftVal
+   @POPI ShiftRev
+   @PUSHI Low 
+   @ForIA2V Index 0 ShiftRev
+      @SHR
+   @Next Index
+   @ORS
+   @POPI High
+   # Low = Low << Shift
+   @PUSHI Low
+   @ForIA2V Index 0 ShiftVal
+      @SHL
+   @Next Index
+   @POPI Low
+
+   @PUSHI WorkSpace
+   @ADD FPW_Digits
+   @POPI DigitPtr
+   
+   @ForIA2B Index 0 9
+      # Digits[index]=High>>12
+      @PUSHI High
+      @SHRN 12
+      @STOREBII DigitPtr
+      @INCI DigitPtr
+      # High=High& 0xfff
+      @PUSHI High
+      @AND 0xfff @POPI High
+      # Carry = ( Low >> 15) + (Low >> 13)
+      @PUSHI Low
+      @SHRN 13
+      @DUP
+      @SHRN 2
+      @ADDS
+      @POPI Carry
+      # Low = Low * 10
+      @PUSHI Low
+      @SHL
+      @DUP
+      @SHLN 2
+      @ADDS
+      @IF_CARRY
+          @INCI Carry
+      @ENDIF
+      @POPI Low
+      #
+      # High = High*10 + Carry
+      @PUSHI High
+      @SHL
+      @DUP
+      @SHLN 2
+      @ADDS
+      @ADDI Carry
+      @POPI High
+   @Next Index
+
+   # DigitCount = 9
+   @PUSH 9
+   @PUSHI WorkSpace
+   @ADD FPW_DigitCount
+   @POPS
+   # GuardDigit = High >> 12
+   @PUSHI High
+   @SHRN 12
+   @PUSHI WorkSpace
+   @ADD FPW_GuardDigit
+   @POPS
+   # Stick = (( High & 0xfff) | Low ) != 0
+   @PUSHI High
+   @AND 0xfff
+   @ORI Low
+   @IF_NOTZERO
+      @POPNULL
+      @PUSH 1
+   @ELSE
+      @POPNULL
+      @PUSH 0
+   @ENDIF
+
+   @PUSHI WorkSpace
+   @ADD FPW_Sticky
+   @POPS
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+      
+
+   
+      
+
+
 # ============================================================
 # FP2S_MANTISSA_TO_DECIMAL
 #
@@ -1521,7 +1730,7 @@ G FP_Status
         @POPI Digit
 
         @PUSHI Digit
-        @STOREBI Ptr
+        @STOREBII Ptr
 
         @INCI Ptr
         @INCI Count
@@ -1627,5 +1836,614 @@ M GetOffset @PUSHI %1 @ADD %2 @PUSHS
 0x0000 0x4120     0xCCCD 0x3DCC    1
 
 @ENDFUNCTION
+
+# =============================================
+# FP2S_ROUND_DIGITS(WorkSpace):(0:Decimal Exp Unchanged | 1: Rounding overflow)
+# =============================================
+@FUNCTION FP2S_ROUND_DIGITS
+:FP2S_ROUND_DIGITS
+@PUSHRETURN
+@Locals
+   @Local WorkSpace
+   @Local Count
+   @Local Guard
+   @Local DigitPtr
+   @Local ReturnVal
+
+   @POPI WorkSpace
+
+   @PUSHI WorkSpace @ADD FPW_GuardDigit @PUSHS
+   @POPI Guard
+   @PUSHI WorkSpace @ADD FPW_DigitCount @PUSHS
+   @POPI Count
+
+   # DigtPtr=Workspace + FPW_Digits+Count-1
+
+   @PUSHI WorkSpace
+   @ADD FPW_Digits   
+   @ADDI Count
+   @SUB 1
+   @POPI DigitPtr
+
+   @PUSHI Guard
+   @IF_LT_A 5
+      @POPNULL
+      @MA2V 0 ReturnVal
+      @JMP FP2S_ROUND_DIGITS_EXIT
+   @ENDIF
+   @POPNULL
+
+   @IF_EQ_AV 5 Guard
+      @PUSHI WorkSpace @ADD FPW_Sticky
+      @PUSHS
+      @IF_ZERO
+         @POPNULL
+         @PUSHII DigitPtr
+         @AND 0x1
+         @IF_ZERO
+            @POPI ReturnVal
+            @JMP FP2S_ROUND_DIGITS_EXIT
+         @ENDIF
+         @POPNULL
+      @ELSE
+         @POPNULL
+      @ENDIF
+   @ENDIF
+   # Round upward propagating carrry if needed.
+   @WHILE_NEQ_AV 0 Count
+      @LOADBII DigitPtr
+      @AND 0xff
+      @IF_LT_A 9
+         @ADD 1
+         @STOREBII DigitPtr
+         @MA2V 0 ReturnVal
+         @JMP FP2S_ROUND_DIGITS_EXIT
+      @ENDIF
+      @POPNULL
+      @PUSH 0
+      @STOREBII DigitPtr
+      @DECI DigitPtr
+      @DECI Count
+   @ENDWHILE
+   # All digits were 9 so all 9's equal to 1
+   # Make first digit = 1
+   @PUSHI WorkSpace
+   @ADD FPW_Digits
+   @POPI DigitPtr
+   @PUSH 1
+   @STOREBII DigitPtr
+   @MA2V 1 ReturnVal
+   # Exit function
+   :FP2S_ROUND_DIGITS_EXIT
+   @PUSHI ReturnVal
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+# ==================================
+# FP2S_TRIM_DIGITS(WorkSpace)
+# Removes trailing zeros
+# ==================================
+@FUNCTION FP2S_TRIM_DIGITS
+:FP2S_TRIM_DIGITS
+@PUSHRETURN
+@Locals
+   @Local WorkSpace
+   @Local Count
+   @Local DigitPtr
+
+   @POPI WorkSpace
+
+   @PUSHI WorkSpace @ADD FPW_DigitCount @PUSHS
+   @POPI Count
+
+   @PUSHI WorkSpace
+   @ADD FPW_Digits
+   @ADDI Count
+   @SUB 1
+   @POPI DigitPtr
+
+   @PUSHI Count
+   @WHILE_GT_A 1
+      @POPNULL
+      @LOADBII DigitPtr
+      @IF_NOTZERO
+         @WHILEBREAK
+      @ENDIF
+      @POPNULL
+      @DECI DigitPtr
+      @DECI Count
+      @PUSHI Count
+  @ENDWHILE
+  @POPNULL
+  @PUSHI Count
+  @PUSHI WorkSpace
+  @ADD FPW_DigitCount
+  @POPS
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+# ======================================
+# CalculateFixedLength(DigitCount, DecExp)
+# Returns lengfth of charactrers to represent the fixed point decimal notation
+# ======================================
+@FUNCTION CalculateFixedLength
+:CalculateFixedLength
+@PUSHRETURN
+@Locals
+   @Local DigitCount
+   @Local DecExp
+   @Local Position
+   @Local Result
+
+   @POPI2 DecExp DigitCount
+
+   @PUSHI DecExp
+   @ADD 1         # Decimal Point position
+   @POPI Position
+   @PUSHI Position
+   @IF_LE_A 0
+      @POPNULL
+      @PUSH 2
+      @SUBI Position
+      @ADDI DigitCount
+      @POPI Result
+   @ELSE      
+      @IF_GE_V DigitCount
+         @POPI Result
+      @ELSE
+         @POPNULL
+         @PUSHI DigitCount
+         @ADD 1
+         @POPI Result
+      @ENDIF
+   @ENDIF
+   @PUSHI Result
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+# =================================================
+# CalculateScientificLength (DigitCount)
+# =================================================
+@FUNCTION CalculateScientificLength
+:CalculateScientificLength
+@PUSHRETURN
+
+   # DigitCount is now TOS.
+
+   @IF_GT_A 1
+      @ADD 5
+   @ELSE
+      @ADD 4
+   @ENDIF
+
+@POPRETURN
+@RET
+@ENDFUNCTION
+# =============================================
+# FP2S_FORMAT_FIXED(StrPtr, DecExp, WorkSpace)
+#
+# Generate unsigned fixed-point decimal string.
+# Output is NUL terminated.
+# No return value.
+#
+# Caller must validate available buffer size.
+# =============================================
+@FUNCTION FP2S_FORMAT_FIXED
+:FP2S_FORMAT_FIXED
+@PUSHRETURN
+@Locals
+   @Local StrPtr
+   @Local DecExp
+   @Local WorkSpace
+   @Local DigitPtr
+   @Local Count
+   @Local Position
+
+   @POPI3 WorkSpace DecExp StrPtr
+
+   # Retrieve significant digit count.
+
+   @PUSHI WorkSpace
+   @ADD FPW_DigitCount
+   @PUSHS
+   @POPI Count
+
+   # Initialize digit source pointer.
+
+   @PUSHI WorkSpace
+   @ADD FPW_Digits
+   @POPI DigitPtr
+
+   # Position = DecExp + 1
+
+   @PUSHI DecExp
+   @ADD 1
+   @POPI Position
+
+   # Handle decimal point before significant digits.
+
+   @PUSHI Position
+   @IF_LE_A 0
+      @POPNULL
+
+      # Write leading "0."
+
+      @PUSH "0."
+      @POPII StrPtr
+      @INC2I StrPtr
+
+      # Insert leading fractional zeros.
+
+      @PUSHI Position
+      @WHILE_LT_A 0
+         @POPNULL
+
+         @PUSH "0\0"
+         @STOREBII StrPtr
+         @INCI StrPtr
+
+         @INCI Position
+         @PUSHI Position
+      @ENDWHILE
+      @POPNULL
+
+   @ELSE
+      @POPNULL
+   @ENDIF
+
+   # Copy significant digits, converting to ASCII.
+
+   @WHILE_NEQ_AV 0 Count
+
+      @LOADBII DigitPtr
+      @AND 0xff
+      @ADD "0\0"
+      @STOREBII StrPtr
+
+      @INCI DigitPtr
+      @INCI StrPtr
+
+      @DECI Count
+      @DECI Position
+
+      # Insert decimal point if more digits follow.
+
+      @IF_EQ_AV 0 Position
+         @IF_NEQ_AV 0 Count
+            @PUSH ".\0"
+            @STOREBII StrPtr
+            @INCI StrPtr
+         @ENDIF
+      @ENDIF
+
+   @ENDWHILE
+
+   # Append trailing integer zeros.
+
+   @PUSHI Position
+   @WHILE_GT_A 0
+      @POPNULL
+
+      @PUSH "0\0"
+      @STOREBII StrPtr
+      @INCI StrPtr
+
+      @DECI Position
+      @PUSHI Position
+   @ENDWHILE
+   @POPNULL
+
+   # NUL terminate output string.
+
+   @PUSH 0
+   @STOREBII StrPtr
+
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
+
+# =============================================
+# FP2S_FORMAT_SCIENTIFIC(StrPtr, DecExp, WorkSpace)
+#
+# Generate unsigned scientific notation string.
+# Format: d.ddddddddE+dd
+#
+# Decimal point omitted when Count = 1.
+# Exponent always has sign and two digits.
+# Output is NUL terminated.
+# No return value.
+# =============================================
+@FUNCTION FP2S_FORMAT_SCIENTIFIC
+:FP2S_FORMAT_SCIENTIFIC
+@PUSHRETURN
+@Locals
+   @Local StrPtr
+   @Local DecExp
+   @Local WorkSpace
+   @Local DigitPtr
+   @Local Count
+   @Local Tens
+
+   @POPI3 WorkSpace DecExp StrPtr
+
+   # Retrieve significant digit count.
+
+   @PUSHI WorkSpace
+   @ADD FPW_DigitCount
+   @PUSHS
+   @POPI Count
+
+   # Initialize digit source pointer.
+
+   @PUSHI WorkSpace
+   @ADD FPW_Digits
+   @POPI DigitPtr
+
+   # Write first significant digit.
+
+   @LOADBII DigitPtr
+   @ADD "0\0"
+   @STOREBII StrPtr
+   @INCI DigitPtr
+   @INCI StrPtr
+   @DECI Count
+
+   # Write decimal point if more digits follow.
+
+   @IF_NEQ_AV 0 Count
+      @PUSH ".\0"
+      @STOREBII StrPtr
+      @INCI StrPtr
+
+      # Copy remaining significant digits.
+
+      @WHILE_NEQ_AV 0 Count
+         @LOADBII DigitPtr
+         @AND 0xff
+         @ADD 0x30
+         @STOREBII StrPtr
+         @INCI DigitPtr
+         @INCI StrPtr
+         @DECI Count
+      @ENDWHILE
+   @ENDIF
+
+   # Write exponent indicator.
+
+   @PUSH "E\0"
+   @STOREBII StrPtr
+   @INCI StrPtr
+
+   # Write exponent sign.
+
+   @PUSHI DecExp
+   @IF_LT_A 0
+      @POPNULL
+
+      @PUSH "-\0"
+      @STOREBII StrPtr
+
+      # DecExp = -DecExp
+
+      @PUSH 0
+      @SUBI DecExp
+      @POPI DecExp
+   @ELSE
+      @POPNULL
+
+      @PUSH "+\0"
+      @STOREBII StrPtr
+   @ENDIF
+   @INCI StrPtr
+
+   # Calculate exponent tens and units.
+   # Avoid division and modulus functions.
+
+   @MA2V 0 Tens
+
+   @PUSHI DecExp
+   @WHILE_GE_A 10
+      @SUB 10
+      @INCI Tens
+   @ENDWHILE
+   @POPI DecExp
+
+   # Write exponent tens digit.
+
+   @PUSHI Tens
+   @ADD "0\0"
+   @STOREBII StrPtr
+   @INCI StrPtr
+
+   # Write exponent units digit.
+
+   @PUSHI DecExp
+   @ADD "0\0"
+   @STOREBII StrPtr
+   @INCI StrPtr
+
+   # NUL terminate output string.
+
+   @PUSH 0
+   @STOREBII StrPtr
+
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
+
+# ====================================
+# U32TOFP(Int value):FP
+# Unsigned 32-bit Integer to FP
+# Round to nearest, ties to even.
+# ====================================
+@FUNCTION U32TOFP
+:U32TOFP
+@PUSHRETURN
+@Locals
+    @Local32 Value
+    @Local Exponent
+    @Local32 Mantissa
+    @Local Remainder
+    @Local32 Result
+
+    @POP32I(V) Value
+
+    # Handle zero.
+    @Call32(VA) CMP32U Value $$$0
+    @IF32_EQ
+       @M32A2V $$$0 Result
+       @JMP U32TOFP_EXIT
+    @ENDIF
+
+    # Normalize to bit 31.
+    @MA2V 31 Exponent
+
+    # Skip 16 shifts when possible.
+    @IF_EQ_AV 0 Value+2
+       @MV2V Value Value+2
+       @MA2V 0 Value
+       @MA2V 15 Exponent
+    @ENDIF
+
+    @PUSHI Value+2
+    @AND 0x8000
+    @WHILE_ZERO
+       @POPNULL
+
+       @Call32(V) SHL32_1 Value
+       @POP32I(V) Value
+       @DECI Exponent
+
+       @PUSHI Value+2
+       @AND 0x8000
+    @ENDWHILE
+    @POPNULL
+
+    # Extract 24-bit significand.
+    @Call32(VA16) SHR32 Value 8
+    @POP32I(V) Mantissa
+
+    # Extract rounding bits.
+    @PUSHI Value
+    @AND 0xff
+    @POPI Remainder
+
+    # Round to nearest, ties to even.
+    # Round if Remainder + (Mantissa & 1) > 128.
+    @PUSHI Mantissa
+    @AND 1
+    @ADDI Remainder
+
+    @IF_GT_A 0x80
+       @POPNULL
+
+       @Call32(VA) ADD32U Mantissa $$$1
+       @POP32I(V) Mantissa
+
+       # Handle rounding overflow.
+       @IF_EQ_AV 0x0100 Mantissa+2
+          @Call32(V) SHR32_1 Mantissa
+          @POP32I(V) Mantissa
+          @INCI Exponent
+       @ENDIF
+    @ELSE
+       @POPNULL
+    @ENDIF
+
+    # Construct IEEE-754 binary32.
+    @MV2V Mantissa Result
+
+    @PUSHI Exponent
+    @ADD 127
+    @SHLN 7
+
+    @PUSHI Mantissa+2
+    @AND 0x007f
+    @ORS
+    @POPI Result+2
+
+:U32TOFP_EXIT
+    @PUSH32I(V) Result
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+# =======================================
+# I32TOFP(Value):FP
+# Signed 32-bit Integer to FP
+# =======================================
+@FUNCTION I32TOFP
+:I32TOFP
+@PUSHRETURN
+@Locals
+   @Local32 Value
+
+   @POP32I(V) Value
+
+   @PUSHI Value+2
+   @AND 0x8000
+   @IF_NOTZERO
+      @POPNULL
+
+      # Convert negative integer to unsigned magnitude.
+      @Call32(AV) SUB32U $$$0 Value
+      @CALL U32TOFP
+
+      # Set sign bit in returned high word.
+      @OR 0x8000
+   @ELSE
+      @POPNULL
+
+      # Positive integer requires no modification.
+      @Call32(V) U32TOFP Value
+   @ENDIF
+
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION      
+
+# =======================================
+# U16TOFP(Value):FP
+# Unsigned 16-bit Integer to FP
+# =======================================
+@FUNCTION U16TOFP
+:U16TOFP
+@PUSHRETURN
+    @PUSH 0
+    @CALL U32TOFP
+@POPRETURN
+@RET
+@ENDFUNCTION
+
+
+# =======================================
+# I16TOFP(Value):FP
+# Signed 16-bit Integer to FP
+# =======================================
+@FUNCTION I16TOFP
+:I16TOFP
+@PUSHRETURN
+    @DUP
+    @AND 0x8000
+    @IF_NOTZERO
+       @POPNULL
+       @PUSH 0xffff
+    @ELSE
+       @POPNULL
+       @PUSH 0
+    @ENDIF
+    @CALL I32TOFP
+@POPRETURN
+@RET
+@ENDFUNCTION
+
 
 ENDBLOCK

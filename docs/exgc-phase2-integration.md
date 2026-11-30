@@ -88,13 +88,15 @@ A deferred `VIDEO_PAGE` request takes effect at the transition from visible
 line 191 to VBlank. Immediate page selection remains available. See
 [EXGC.md](../EXGC.md) for the exact register bits and boundary behavior.
 
-With `--exgc-render`, the native event service schedules presentation every
-1,000,000 retired instructions. This is a provisional instruction-count
-cadence, not a guaranteed wall-clock frame rate or a VBlank trigger. Explicit
+With `--exgc-render`, the native event service checks presentation every
+1,000,000 retired instructions and caps SIXEL output at 10 frames per second
+using a monotonic host clock. The instruction event is only a check cadence;
+terminal output and guest VBlank timing do not determine one another. Explicit
 host rendering does not advance the guest video clock or apply pending flips.
-The automatic path currently emits frames without dirty-frame suppression;
-terminal output can consume host time. An optional `EXGCHostRefresher` also
-provides a caller-polled wall-clock presentation policy for host integrations.
+The automatic path does not suppress unchanged frames, but the wall-clock cap
+prevents fast guest loops from repeatedly blocking on redundant terminal
+output. An optional `EXGCHostRefresher` provides a caller-polled presentation
+policy for host integrations.
 
 `tests/test_exgc_timing.py` covers the native scanline/frame clock, immediate
 and deferred page selection, VBlank boundary, reset, and the fact that an

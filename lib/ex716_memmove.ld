@@ -6,9 +6,11 @@ M __LIB_EX716_MEMMOVE_LOADED 1
 # This is intentionally independent of the structured For/If macros.
 
 G EX716_MEMMOVE
+G memmove
 
 @FUNCTION EX716_MEMMOVE
 :EX716_MEMMOVE
+:memmove
 @PUSHRETURN
 @Locals
    @Local DstPtr

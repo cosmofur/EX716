@@ -44,6 +44,7 @@
 #define RC_EVENT_SERVICE_FAIL -12
 /* Provisional instruction-clocked refresh interval; calibrate for ~30 FPS. */
 #define EXGC_REFRESH_INSTRUCTIONS 1000000u
+#define EXGC_REFRESH_INTERVAL_US 100000u
 
 /* CPU24 execution state. Logical operands remain 16-bit; this state maps
  * them to 24-bit physical memory addresses. A NULL state means legacy mode. */
@@ -134,6 +135,7 @@ static unsigned g_exgc_refresh_scale_y = 2;
 static uint64_t g_refresh_count = 0;
 static uint64_t g_refresh_total_us = 0;
 static uint64_t g_refresh_max_us = 0;
+static uint64_t g_refresh_last_us = 0;
 
 static uint64_t exgc_monotonic_us(void)
 {
@@ -215,32 +217,38 @@ static VMEventServiceResult service_device_events(VMEventState *state,
     }
 
     if ((state->pending_events & VM_EVENT_EXGC_REFRESH) != 0) {
-    state->pending_events &= ~VM_EVENT_EXGC_REFRESH;
+        state->pending_events &= ~VM_EVENT_EXGC_REFRESH;
 
-    if (g_exgc_refresh_enabled && g_exgc_refresh_memory != NULL) {
-        uint64_t start_us = exgc_monotonic_us();
+        if (g_exgc_refresh_enabled && g_exgc_refresh_memory != NULL) {
+            uint64_t now_us = exgc_monotonic_us();
+            if (g_refresh_last_us == 0 ||
+                now_us - g_refresh_last_us >= EXGC_REFRESH_INTERVAL_US) {
+                uint64_t start_us = now_us;
 
-        int result = exgc_render_memory(
-            g_exgc_refresh_memory,
-            g_exgc_refresh_scale_x,
-            g_exgc_refresh_scale_y, NULL
-        );
+                int result = exgc_render_memory(
+                    g_exgc_refresh_memory,
+                    g_exgc_refresh_scale_x,
+                    g_exgc_refresh_scale_y, NULL
+                );
 
-        uint64_t elapsed_us = exgc_monotonic_us() - start_us;
+                uint64_t elapsed_us = exgc_monotonic_us() - start_us;
 
-        ++g_refresh_count;
-        g_refresh_total_us += elapsed_us;
+                ++g_refresh_count;
+                g_refresh_total_us += elapsed_us;
 
-        if (elapsed_us > g_refresh_max_us)
-            g_refresh_max_us = elapsed_us;
+                if (elapsed_us > g_refresh_max_us)
+                    g_refresh_max_us = elapsed_us;
 
-        if (result != EXGC_SIXEL_OK)
-            return VM_EVENT_SERVICE_FAILED;
-    }
+                g_refresh_last_us = exgc_monotonic_us();
 
-    if (g_exgc_refresh_enabled)
-        vm_events_schedule_after(state, EXGC_REFRESH_INSTRUCTIONS,
-                                 VM_EVENT_EXGC_REFRESH);
+                if (result != EXGC_SIXEL_OK)
+                    return VM_EVENT_SERVICE_FAILED;
+            }
+        }
+
+        if (g_exgc_refresh_enabled)
+            vm_events_schedule_after(state, EXGC_REFRESH_INSTRUCTIONS,
+                                     VM_EVENT_EXGC_REFRESH);
     }
 
     if ((state->pending_events & periodic->flags) != 0) {
@@ -1954,6 +1962,7 @@ static PyObject *c_EXGCAutoRefresh(PyObject *self, PyObject *args)
      g_refresh_count = 0;
      g_refresh_total_us = 0;
      g_refresh_max_us = 0;
+     g_refresh_last_us = 0;
    } else {
      fprintf(stderr,
              "\nEXGC PERFORMANCE:\n"
@@ -1967,6 +1976,7 @@ static PyObject *c_EXGCAutoRefresh(PyObject *self, PyObject *args)
              : 0.0,
              (double)g_refresh_max_us / 1000.0,
              (double)g_refresh_total_us / 1000000.0);
+     g_refresh_last_us = 0;
    }
 
    vm_events_cancel(&g_events, VM_EVENT_EXGC_REFRESH); 

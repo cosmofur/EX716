@@ -29,6 +29,7 @@ EXGC_BASE = 0xfc0000
 FRAME_A = EXGC_BASE
 FRAME_B = EXGC_BASE + 0x5a00
 VIDEO_PAGE = 0xf802
+VIDEO_MODE = 0xf804
 PALETTE = 0xf840
 RC_DEVICE_GENERAL_FAIL = -10
 PUSH, PUSHS, POPI = 1, 5, 8
@@ -192,6 +193,9 @@ def validate_mmio(cpu):
 
 def run_automated(cpu):
     validate_mmio(cpu)
+    # validate_mmio resets EXGC; enable the graphics output for render checks.
+    cpu.putwordat(EXGC_BASE + VIDEO_MODE, 0x0040)
+    assert cpu.getwordat(EXGC_BASE + VIDEO_MODE) == 0x0040
     outputs = {}
     for scale in ((3, 2), (6, 3)):
         for page, base in (("A", FRAME_A), ("B", FRAME_B)):
