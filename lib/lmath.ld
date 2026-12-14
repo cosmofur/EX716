@@ -28,6 +28,8 @@ G SHL16x32 G SHR16x32                               # SHL/SHR with overflow into
 G DIV10_32U                                         # Shortcut Divide by 10
 G i32tos G stoi32                                   # 32 bit string converstions
 G SetFlags32
+G I32TO16
+G I32TO16U
 
 =C32Flag 1
 =InvC32Flag 0xfffe   # Invert C32Flag
@@ -38,6 +40,10 @@ G SetFlags32
 =O32Flag 8
 =InvO32Flag 0xfff7   # Invert O32Flag
 #M DebugFlag 1
+=INT32_INVALID 1
+=INT32_VALID 0
+G INT32_INVALID
+G INT32_VALID
 
 
 
@@ -49,6 +55,7 @@ G SetFlags32
 M IF32_EQ @PUSHI Flags32 @AND Z32Flag @CMP Z32Flag @POPNULL @IF_ZFLAG
 #  A != B  Z=0
 M IF32_NE @PUSHI Flags32 @AND Z32Flag @CMP Z32Flag @POPNULL @IF_NOTZF
+M IF32_NEQ @IF32_NE
 # Unsigned group
 #
 M IF32_ULT         @PUSHI Flags32 @AND C32Flag @CMP 0 @POPNULL @IF_NOTZF     # A < B  (borrow)
@@ -129,6 +136,7 @@ M Call32(AV) @Insert32(A) V1_%0 %2 @Call(VVVV) %1 V1_%0 V1_%0+2 %3 %3+2
 # Call32(VA) turn second immediate into $$$ and and pass variable as well to Call(VVVV)
 M Call32(VA) @Insert32(A) V2_%0 %3 @Call(VVVV) %1 %2 %2+2 V2_%0 V2_%0+2
 #
+#
 # Call32(VV) when both paramaters or 32b variables
 M Call32(VV) @Call(VVVV) %1 %2 %2+2 %3 %3+2
 #
@@ -162,6 +170,34 @@ M Call32(V) @PUSHI %2 @PUSHI %2+2 @CALL %1
 # Call32(P) For single paramater PtrTo32bit function calls
 M Call32(P) @PUSHII %2 @PUSHI %2 @ADD 2 @PUSHS @CALL %1
 #
+#
+# Three parameter 32-bit Call macros.
+# Each 32-bit parameter is pushed low word first, high word second.
+#
+# Call32(VVV) - Three 32-bit variables
+M Call32(VVV) @PUSHI %2 @PUSHI %2+2 @PUSHI %3 @PUSHI %3+2 @PUSHI %4 @PUSHI %4+2 @CALL %1
+#
+# Call32(AVV) - First parameter immediate
+M Call32(AVV) @Insert32(A) V1_%0 %2 @Call32(VVV) %1 V1_%0 %3 %4
+#
+# Call32(VAV) - Second parameter immediate
+M Call32(VAV) @Insert32(A) V2_%0 %3 @Call32(VVV) %1 %2 V2_%0 %4
+#
+# Call32(VVA) - Third parameter immediate
+M Call32(VVA) @Insert32(A) V3_%0 %4 @Call32(VVV) %1 %2 %3 V3_%0
+#
+# Call32(AAV) - First and second parameters immediate
+M Call32(AAV) @Insert32(AA) V1_%0 %2 V2_%0 %3 @Call32(VVV) %1 V1_%0 V2_%0 %4
+#
+# Call32(AVA) - First and third parameters immediate
+M Call32(AVA) @Insert32(AA) V1_%0 %2 V3_%0 %4 @Call32(VVV) %1 V1_%0 %3 V3_%0
+#
+# Call32(VAA) - Second and third parameters immediate
+M Call32(VAA) @Insert32(AA) V2_%0 %3 V3_%0 %4 @Call32(VVV) %1 %2 V2_%0 V3_%0
+#
+# Call32(AAA) - All three parameters immediate
+M Call32(AAA) @Insert32(AA) V1_%0 %2 V2_%0 %3 @Insert32(A) V3_%0 %4 @Call32(VVV) %1 V1_%0 V2_%0 V3_%0
+#
 # Now the POP versions for simpifying POPing 2 word results into 32 bit variables
 #
 # POP32I(V) Pops right into a simple 32 bit variable stack High val on top
@@ -193,6 +229,17 @@ M M32VTO16V @PUSHI %1 @POPI %2
 M M16VTO32V @PUSHI %1 @POPI %2 @PUSH 0 @POPI %2+2
 M PRT32HEXI @PRTHEXI %1+2 @PRTHEXI %1
 M PRT32HEXS @PRTHEXTOP @SWP @PRTHEXTOP @SWP
+
+# PUSH4S
+# Stack: (Address -- LowWord HighWord)
+# Push a 32-bit value from an indirect address.
+M PUSH4S @DUP @PUSHS @SWP @ADD 2 @PUSHS
+M POP4S @POPI MacTmp1 @PUSHI MacTmp1 @ADD 2 POPS @PUSHI MacTmp1 @POPS
+M INC4I @PUSHI %1 @ADD 4 @POPI %1
+M DEC4I @PUSHI %1 @SUB 4 @POPI %1
+
+
+
 
 # ===========================================================
 # Function : ADD32_BASE
@@ -2630,6 +2677,76 @@ ENDBLOCK
 @POPRETURN
 @RET
 @ENDFUNCTION
+
+# ==============================
+# I32TO16(int32 Value): (Value, int Status)
+# ==============================
+@FUNCTION I32TO16
+:I32TO16
+@PUSHRETURN
+@Locals
+    @Local32 Value
+    @Local Status
+
+    
+    @POP32I(V) Value
+    @MA2V INT32_VALID Status
+
+    @PUSHI Value
+    @AND 0x8000
+    @IF_NOTZERO
+       @POPNULL
+       # If low word is true negative then High word must be all f's
+       @IF_NEQ_AV 0xffff Value+2
+           @MA2V INT32_INVALID Status
+       @ENDIF
+    @ELSE
+       @POPNULL
+       # If not negative low word then all bits in high word must be 0
+       @IF_NEQ_AV 0 Value+2
+          @MA2V INT32_INVALID Status
+       @ENDIF
+    @ENDIF
+    @IF_NEQ_AV INT32_VALID Status
+       @MA2V 0 Value
+    @ENDIF
+    @PUSHI Value
+    @PUSHI Status
+@EndLocals
+@POPRETURN
+@RET
+
+@ENDFUNCTION
+
+
+# ==============================
+# I32TO16U(uint32 Value):(uint16 Value, int Status)
+# ==============================
+@FUNCTION I32TO16U
+:I32TO16U
+@PUSHRETURN
+@Locals
+    @Local32 Value
+    @Local Status
+
+    @POP32I(V) Value
+
+    @MA2V INT32_VALID Status
+
+    @IF_NEQ_AV 0 Value+2
+       @MA2V INT32_INVALID Status
+       @MA2V 0 Value
+    @ENDIF
+
+    @PUSHI Value
+    @PUSHI Status
+
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+    
+
 
 
 

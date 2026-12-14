@@ -2030,3 +2030,130 @@ libraries, runtime libraries, and DiskOS. The requested refresh is complete.
   terminal and flush after the image; the prompt count reflects input lines,
   not an EOF loop. `make` and scoped `git diff --check` pass. The standalone
   interactive regression was not rerun after these fixes.
+
+## BASIC v2 feature test and SAVE/RUN follow-up (2026-12-02)
+
+- Startup performance inspection: `-f` switches only guest instruction execution
+  to the native C loop; assembly still runs through Python. The loader starts an
+  AutoBank transaction for every plain `@FUNCTION`, deep-copying most assembler
+  context and `LocVarHist`, plus a 128 KiB memory slice, even when no function
+  overflows. The checked BASIC/library source has 121 explicit function starts.
+  Existing `--no_auto_bank` skips this transaction path; BASIC's source comment
+  reports CS0 near `0xFAC6`, which fits below `0x10000` without the 8 KiB veneer
+  reservation, so this is a promising manual comparison. No timing run or code
+  change performed. A longer-term optimization is a sparse rollback journal or
+  lazy checkpoint, with a timer around assembly stages before redesign.
+
+- Added `basic/v2/feature_test.bas`, an interactive feature sample. User's
+  manual run showed `AND`, `OR`, and `NOT` token values collided with `RUN`,
+  `LIST`, and `LOAD`; moved the logic token codes to `0x93..0x95`. The sample
+  also used `A(3)` with dimension 3; increased the dimension to 4.
+- Removed an extra `@POPNULL` after the void `SAVEMEM` call; the prior manual
+  SAVE showed stack corruption. Neither SAVE nor RUN has been rerun since
+  these corrections. A later user run still listed `DIM A(3)` and showed
+  `AND`/`OR`/`NOT` rewritten as commands after `LOAD "Test.Bas"`, so the loaded
+  file/runtime appears to predate the source corrections. That program indexes
+  `A(3)` with a dimension of 3; `SetVarVal` confirms that index is out of range.
+  The run then stopped at invalid opcode 97 at PC `0x6100`, so verify using a
+  freshly saved/re-tokenized program and investigate error recovery if needed.
+- Newer manual run showed SAVE no longer emits a stack dump after the WHILE
+  condition pop was added. RUN now reaches line 70, then reports undefined line
+  196 for `A(2)=ABS(0-N)`. ParseDIM's deleted-name reuse was fixed by allocating
+  array storage and marking the existing descriptor in place. ParseFactor also
+  had a unary-minus type/stack bug; fixed it to retain the operand type. The
+  expression uses binary subtraction in ParseExpr, so runtime confirmation is
+  still needed to isolate line 70. `MEM`'s heap map no longer prints arbitrary
+  object payloads as guessed strings. No runtime verification after the latest
+  changes.
+- Earlier BASIC v2 DiskOS issue remains: `DIR` printed `ERR:8`; do not
+  overwrite/recreate the modified `basic/v2/DISK00.disk` while following up.
+  The worktree contains extensive unrelated changes and untracked files; keep
+  them intact.
+- Added temporary execution traces in `basic/v2/basic_eval.asm` around the
+  indexed LET subexpression, LET RHS, unary minus, binary subtraction, and
+  function-argument evaluation. Each trace prints pointer/value words and a
+  stack dump to narrow the line-70 failure in the user's next emulator run.
+  `git diff --check` passes; this is diagnostic instrumentation, not a fix.
+- User's next assembler run failed before startup at the generated `SIZESINCE`
+  line near `basic_main.asm:1088`, reporting invalid modifier in
+  `-{OldHereVar}`. Inspection found an executable `@PRTLN ... @END` accidentally
+  inserted at `basic_common.h:108`, inside the keyword-table declaration; it
+  has been removed. The size-macro error still needs a fresh assembly run to
+  determine whether it was fallout from that misplaced line or a separate
+  `SIZESINCE` expansion issue. `git diff --check` passes; no runtime was run.
+- Removed only the final `SIZESINCE` invocation from `basic_main.asm`, since it
+  emits build-size diagnostics and was the reported failure point. Running the
+  user's `../../cpu24.py basic_main.asm -q -f` command no longer emitted the
+  OldHereVar assembly error and remained active in the emulator; it was
+  interrupted before interactive runtime validation. `git diff --check`
+  passes.
+- User's next run showed every immediate command as `Unknown Command`. Found a
+  malformed keyword table: each `::` declaration emits only its first
+  initializer, but the converted rows put length, text, and token on one line.
+  Split every row into separate data directives, producing the intended
+  `<length byte><text><word token>` records. Also fixed `CmdTableLookup` to
+  consume the same one-byte length used by `TokenizeStr`; a follow-up showed
+  the loop's subsequent-entry read also needed the 8-bit mask, which is now
+  applied on every iteration. User's next run showed LOAD produced ERR:1
+  (with mismatched quote characters in the entered command) while LIST and
+  QUIT remained unknown, and the latest run still reports commands unknown.
+  Added temporary `CmdTableLookup` diagnostics to print query, length, current
+  DS bank, table address, and the first two table words. User's trace for LIST
+  showed `DS=0001 table=0034 first-word=0b00 next-word=007f`; latest reports
+  `first-word=3a01 next-word=2700`. DS is correct and `DEND=065c` rules out
+  heap overlap. Corrected the pre-`SystemInit` trace (it had printed memory at
+  the label instead of the label address) to show KeyWordTable, CommandTable,
+  TokenTable addresses and the first word at KeyWordTable. Need latest output
+  to see whether aliases differ or the table bytes are wrong. No emulator test
+  run. `git diff --check` passes.
+
+- Follow-up with the current worktree: `timeout 20s python3 ../../cpu24.py
+  basic_main.asm -q -f --no_auto_bank` from `basic/v2` assembled and accepted
+  `LIST`, responding `No Program.`. This confirms immediate-command lookup is
+  currently functioning; the user's latest `Unknown OptCode 203`/table trace
+  likely came from a different or stale build state. Loading `Test.Bas` and
+  sending RUN inputs before the load completed caused empty INPUT responses, so
+  that attempt is not a valid program regression result. Retest by waiting for
+  each prompt; then isolate ABS with `--trace-tail` if the earlier stack
+  underflow reproduces. The current command test was run; no source changes
+  were made during this follow-up.
+
+- User reported CPU24 repeatedly printing the BASIC prompt and line feed while
+  ignoring Ctrl-C. Root cause is EOF handling for `READSI`: native fast-mode
+  `handle_poll()` treated `fgets()` returning NULL as an empty string, so
+  BASIC's empty-command reprompt loop never ended. Changed `speedCPU.c` to
+  return `RC_END_PROGRAM` on this EOF and mirrored clean termination in
+  `cpu_base.py`'s interpreted `PollReadStrI` path. Rebuilt with `make
+  extension`. Verified empty stdin exits with `Normal Exit:` and `LIST` then
+  EOF prints `No Program.` before `Normal Exit:`; output stayed bounded and
+  `git diff --check` passed. The earlier noisy reproduction was stopped by
+  its timeout. Follow-up confirmed `basic/v2` imports the rebuilt root
+  `cpuCfunc.cpython-312-x86_64-linux-gnu.so`. A separate Ctrl-C issue remained:
+  native `RC_USER_HALT` entered the Python debugger without marking the
+  recursion guard active. `_handle_return_code` now scopes that guard around
+  the debugger call, so another Ctrl-C exits instead of recursively entering
+  readline. `py_compile`, empty-stdin exit, PTY Ctrl-C stop, and
+  `git diff --check` passed. The PTY Ctrl-C run exited with status 1 after
+  printing `^C`; no debugger transcript was emitted.
+
+## BASIC v2 ABS and feature-test runtime fixes (2026-12-03)
+
+- Used the debugger (`-g`, `pa`, `d`) to inspect `EvalFunctionCall` and
+  `EFC_ABS_CODE`. `EFC_ABS_CODE` resolved to `0xde2f`, but the bare `JMP`
+  emitted an operand of `0x2f00`, causing control to enter unrelated heap code
+  and underflow. Changed it to `@JMP`; disassembly confirms the emitted target
+  is now `0xde2e` after the neighboring source edit.
+- Fixed unary-minus parsing: its nested type switch lacked a pushed selector
+  and a matching pop. `ABS(-100)` then returned 100; direct immediate
+  `LET A=ABS(-100)` followed by `PRINT A` also prints 100.
+- Fixed `VAL` freeing `LowVal` instead of its argument pointer `LowWord`, which
+  caused `ERR:8` on `VAL("123")`.
+- Fixed logical-expression parsing: `ParseExpr` had consumed `AND`/`OR` before
+  `ParseLogical` could parse them at the relation level. Removed those cases
+  from arithmetic parsing and made the logical RHS parse as a relation.
+- Verified the full `Test.Bas` feature program through SAVE-backed `LOAD`/RUN
+  using inputs 101/Test and 0/Zero. Both completed all lines. The first took
+  the expected outside-range/nonzero branches; the second took the expected
+  zero/inside-range branches. Array operations, loops, GOTO/GOSUB, comparisons,
+  NOT, AND/OR, string functions, VAL/STR$/ASC/CHR$, arithmetic, and `?` output
+  completed. `git diff --check` passed. No repository-wide test suite was run.

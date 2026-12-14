@@ -1,4 +1,4 @@
-I common.mc
+I commonDS.mc
 L string.ld
 #
 #
@@ -568,6 +568,7 @@ L string.ld
     @Local Pattern
     @Local StartPoint
     @Local FileNum
+    @Local Matched
     @Local DiskBuff
     @Local ArgTable
     @Local StrPtr
@@ -576,10 +577,11 @@ L string.ld
     @POPI Pattern
 
 
-    @MA2V 4 StartPoint
+    @MA2V 1 StartPoint
     @MA2V 0 FileNum
+    @MA2V 0 Matched
 
-    @CALL DirNewArgTable @IF_ZERO @Call(AA) BasicRaiseError ERR_MEMORY 0 @END @ENDIF
+    @CALL DirNewArgTable @IF_ZERO @PRT "DIR alloc arg failed\n" @Call(AA) BasicRaiseError ERR_MEMORY 0 @END @ENDIF
     @POPI ArgTable
     @CALL DiskNewBuffer
     @POPI DiskBuff
@@ -588,8 +590,10 @@ L string.ld
        @Call(VV) FSFindFile Pattern StartPoint
     @DO_NOTZERO
        @POPI FileNum
+       @MA2V 1 Matched
        @Call(VVV) DirReadEntry FileNum ArgTable DiskBuff
        @IF_ZERO
+           @POPNULL
            @Call(AA) BasicRaiseError ERR_FILE_READ_FAIL 0
            @JMP DD_Exit
        @ENDIF
@@ -637,13 +641,77 @@ L string.ld
    @ENDWHEN
    @POPNULL
 
-   @Call(VV) HeapDeleteObject DiskHeap DiskBuff @IF_NOTZERO  @Call(AA) BasicRaiseError ERR_MEMORY 0 @END @ELSE @POPNULL @ENDIF
-   @Call(VV) HeapDeleteObject DiskHeap ArgTable  @IF_NOTZERO  @Call(AA) BasicRaiseError ERR_MEMORY 0 @END @ELSE @POPNULL @ENDIF
+   @IF_EQ_AV 0 Matched
+      @PRTLN "No such file"
+   @ENDIF
+
+   @Call(VV) HeapDeleteObject DiskHeap DiskBuff @IF_NOTZERO @Call(AA) BasicRaiseError ERR_MEMORY 0 @END @ELSE @POPNULL @ENDIF
+   @Call(VV) HeapDeleteObject DiskHeap ArgTable  @IF_NOTZERO @Call(AA) BasicRaiseError ERR_MEMORY 0 @END @ELSE @POPNULL @ENDIF
    @EndLocals
 @POPRETURN
 @RET
 
-   
+
+#-------------------------------------
+# RENAMEDISK(OldName, NewName)
+# Renames an existing file without replacing another file.
+#-------------------------------------
+:RENAMEDISK
+@PUSHRETURN
+@Locals
+#USE FSFindFile,DiskOpen,DiskSetFileName,DiskClose
+    @Local OldName
+    @Local NewName
+    @Local StartPoint
+    @Local FileNum
+    @Local DestNum
+    @Local FilePtr
+    @Local Mode
+
+    @POPI NewName
+    @POPI OldName
+    @MA2V 1 StartPoint
+
+    @Call(VV) FSFindFile OldName StartPoint
+    @POPI FileNum
+    @IF_EQ_AV 0 FileNum
+       @PRTLN "No such file"
+       @JMP RND_EXIT
+    @ENDIF
+
+    @Call(VV) FSFindFile NewName StartPoint
+    @POPI DestNum
+    @IF_NEQ_AV 0 DestNum
+       @IF_NEQ_VV DestNum FileNum
+          @PRTLN "A file with that name already exists"
+          @JMP RND_EXIT
+       @ENDIF
+    @ENDIF
+
+    @PUSH FP_OPEN_READ
+    @PUSH FP_OPEN_WRITE
+    @ORS
+    @POPI Mode
+    @Call(VV) DiskOpen FileNum Mode
+    @POPI FilePtr
+    @IF_EQ_AV 0 FilePtr
+       @PRTLN "Could not open file for rename"
+       @JMP RND_EXIT
+    @ENDIF
+
+    @Call(VV) DiskSetFileName FilePtr NewName
+    @Call(V) DiskClose FilePtr
+    @IF_ZERO
+       @POPNULL
+       @PRTLN "Rename failed"
+    @ELSE
+       @POPNULL
+    @ENDIF
+
+:RND_EXIT
+@EndLocals
+@POPRETURN
+@RET
 
 
 #-------------------------------------
@@ -663,7 +731,8 @@ L string.ld
     @POPI Pattern
 
 
-    @MA2V 4 StartPoint
+    # FileNum 0 is the filesystem header; regular files begin at 1.
+    @MA2V 1 StartPoint
     @MA2V 0 FileNum
     @MA2V 0 Count
 
@@ -681,6 +750,7 @@ L string.ld
        @INCI Count
        @Call(VVV) DirReadEntry FileNum ArgTable DiskBuff
        @IF_ZERO
+           @POPNULL
            @Call(AA) BasicRaiseError ERR_FILE_READ_FAIL 0
            @JMP DD_Exit
        @ENDIF
@@ -707,8 +777,8 @@ L string.ld
        
        
 :DD_Exit
-   @Call(VV) HeapDeleteObject DiskHeap DiskBuff @IF_NOTZERO  @Call(AA) BasicRaiseError ERR_MEMORY 0 @END @ELSE @POPNULL @ENDIF
-   @Call(VV) HeapDeleteObject DiskHeap ArgTable  @IF_NOTZERO  @Call(AA) BasicRaiseError ERR_MEMORY 0 @END @ELSE @POPNULL @ENDIF
+   @Call(VV) HeapDeleteObject DiskHeap DiskBuff @IF_NOTZERO @Call(AA) BasicRaiseError ERR_MEMORY 0 @END @ELSE @POPNULL @ENDIF
+   @Call(VV) HeapDeleteObject DiskHeap ArgTable  @IF_NOTZERO @Call(AA) BasicRaiseError ERR_MEMORY 0 @END @ELSE @POPNULL @ENDIF
    @EndLocals
 @POPRETURN
 @RET
@@ -822,11 +892,3 @@ L string.ld
 @POPRETURN
 @RET
 
-
-M SIZESINCECOMMENT basic_support.h
-@SIZESINCE  
-
-    
-          
-
-    

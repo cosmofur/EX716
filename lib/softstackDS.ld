@@ -55,7 +55,8 @@ M DSSLeaveStackSegment `\
 # the empty-stack sentinel, matching the original softstack convention.
 M DSSInitABS `\
   @DSSSaveCallerToRoot ; \
-  @PUSH 0x00fe ; @PUSH __SS_ROOT_FAR_SP ; @ESO @POPS ; \
+  @PUSH %3 ; @PUSH __SS_ROOT_FAR_SP ; @ESO @POPS ; \
+  @PUSH %3 ; @SUB 0x100 ; @PUSH __SS_ROOT_FAR_ES ; @ESO @POPS ; \
   @PUSH %1 ; @PUSH __SS_ROOT_STACK_DS ; @ESO @POPS ; \
   @PUSH DSS_MAGIC_VALUE ; @PUSH __SS_ROOT_MAGIC ; @ESO @POPS ; \
   @PUSH %1 ; @SSET SegDS ; \
@@ -88,6 +89,29 @@ M DSSPushHW @CALL __DSS_MOVE_HW_SS
 M DSSPopHW @CALL __DSS_MOVE_SS_HW
 M DSSPushLocalI @PUSHI %1 @CALL __DSS_MOVE_HW_SS
 M DSSPopLocal @CALL __DSS_MOVE_SS_HW @POPI %1
+
+# Inline variants used by far-call entry/exit. They do not call another
+# function while saving a return frame (which would recurse into FENTER).
+# Unlike the old __SS_ROOT_FAR_SP area at low DS offsets, these store into the
+# configured, bounded software stack and preserve the caller's DS and ES.
+M DSSPushRaw `\
+  @DSSEnterStackSegment ; \
+  @PUSHI __DSS_SP ; @SUB 2 ; \
+  @IF_ULT_V __DSS_BOTTOM ; \
+    @POPNULL ; @JMP __DSS_StackError ; \
+  @ENDIF ; \
+  @POPNULL ; @SWP ; @DEC2I __DSS_SP ; @POPII __DSS_SP ; \
+  @DSSLeaveStackSegment \
+`
+M DSSPopRaw `\
+  @DSSEnterStackSegment ; \
+  @PUSHI __DSS_SP ; \
+  @IF_UGT_V __DSS_TOP ; \
+    @POPNULL ; @JMP __DSS_StackError ; \
+  @ENDIF ; \
+  @POPNULL ; @PUSHII __DSS_SP ; @INC2I __DSS_SP ; \
+  @DSSLeaveStackSegment \
+`
 
 # Scoped aliases reuse Var01..Var20, but preserve them in the DS-local stack.
 M DSSLocalVar = %1 Var%2 @PUSHI Var%2 @CALL __DSS_MOVE_HW_SS

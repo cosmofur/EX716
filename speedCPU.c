@@ -1002,8 +1002,10 @@ static int handle_poll(uint8_t *mem, uint16_t *stack, int *sp, uint16_t arg) {
             char *res = fgets(line, sizeof(line), stdin);
             uint16_t dst = arg;
             if (!res) {
-                vm_putbyte(mem, dst, 0);
-                break;
+                /* READSI has no guest-visible EOF result. End execution
+                 * instead of letting an interactive guest shell spin on
+                 * repeated empty commands after stdin closes. */
+                return RC_END_PROGRAM;
             }
             size_t len = strlen(line);
             if (len > 0 && line[len - 1] == '\n') {

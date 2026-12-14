@@ -351,7 +351,17 @@ class AssemblerContext:
         self.DEFMEMSIZE = MAXPHYSMEM if CPU_PROFILE == "cpu24" else 0x10000
         self.InitialDS = 0
         self.DataCopyBank = None
-        self.SegmentHighWater = {}
+        # Keep per-segment watermarks in a fixed bank-indexed table.  The
+        # explicit 256 entries make automatic bank selection and placement
+        # independent of whichever segment was assembled most recently.
+        self.SegmentHighWater = [0] * 256
+        self.TouchedBanks = [False] * 256
+        # EXGC owns its MMIO/framebuffer bank; automatic code placement must
+        # leave it available even when no guest bytes have been assembled
+        # there yet.
+        self.ReservedBanks = {0xFC} if CPU_PROFILE == "cpu24" else set()
+        self.AutoBankVeneerActive = False
+        self.DataByteLocations = set()
         self.CodeSegments = {0}
         self.DataSegments = set()
         self.AdminFlag = 0
@@ -387,6 +397,10 @@ class AssemblerContext:
         self.CommandTape = []
         self.CommandPosition = -1
         self.AutoBank = CPU_PROFILE == "cpu24"
+        self.CodeModel = "auto" if CPU_PROFILE == "cpu24" else "near"
+        self.FarCodeMode = 0
+        self.FarCodeRelocations = []
+        self.CodeBanksUsed = set()
         # Far entries plus caller stubs are emitted per cross-bank call/target
         # pair.  A 1 KiB tail is enough for simple probes but not a C runtime
         # such as MapMaker; reserve 8 KiB so placement accounts for them.
@@ -469,6 +483,8 @@ class AssemblerContext:
     def note_bank(self, bank):
         """Expose the highest selected assembly bank as HIGH_BANK."""
         bank = int(bank)
+        if 0 <= bank < len(self.TouchedBanks):
+            self.TouchedBanks[bank] = True
         if bank > self.HighBank:
             self.HighBank = bank
             self.MacroData["HIGH_BANK"] = str(bank)
@@ -868,11 +884,18 @@ def PollTTYStateFunc(arg=None):
     
 
 atexit.register(restore_tty)
-    
+
+_sigint_debugger_active = False
+
 def shandler(signum, frame):
+    global _sigint_debugger_active
     restore_tty()
     print("Ctrl-C\x1b[?1000l\x1b[?25h\n", flush=True)
-    debugger("",current_context)    
+    if _sigint_debugger_active:
+        # Avoid recursively entering input() while the debugger is reading.
+        raise SystemExit(130)
+    _sigint_debugger_active = True
+    debugger("",current_context)
     sys.exit(1)   # exit cleanly
 
 signal.signal(signal.SIGINT, shandler)
@@ -1155,6 +1178,8 @@ class InputFileData:
         if pos==0:
             return None
         nearest_lower_address = self.sorted_addresses[pos-1]
+        if (nearest_lower_address >> 16) != (memory_address >> 16):
+            return None
         return self.address_map[nearest_lower_address]
 
     def get_nearest_address(self, filename, line_number):
@@ -1390,10 +1415,24 @@ class microcpu:
 
         if context is not None:
             bank = (int(location) >> 16) & 0xff
+            if not context.EmittingData:
+                context.CodeBanksUsed.add(bank)
+                context.CodeSegments.add(bank)
+            else:
+                context.DataSegments.add(bank)
+            if 0 <= bank < len(context.SegmentHighWater):
+                if (context.AutoBankVeneerActive and
+                        bank != context.CodeSegment):
+                    self.raiseerror(
+                        "Automatic call code exceeds CS bank "
+                        f"{context.CodeSegment:02x}"
+                    )
             end_offset = (int(location) & 0xffff) + 1
-            context.SegmentHighWater[bank] = max(
-                context.SegmentHighWater.get(bank, 0), end_offset
-            )
+            if 0 <= bank < len(context.SegmentHighWater):
+                context.SegmentHighWater[bank] = max(
+                    context.SegmentHighWater[bank], end_offset
+                )
+                context.TouchedBanks[bank] = True
             if (context.AutoBankActiveFunction is not None and
                     not context.EmittingData):
                 function_bank = context.CodeSegment
@@ -1407,13 +1446,20 @@ class microcpu:
             src_line = getattr(context, "CurrentSourceLine", 0) or context.FileLineNum
 
             FileLineData.add_entry(src_file, src_line, location)
-            FileLineData.add_entry(
-                src_file,
-                src_line,
-                location,
-            )
 
+        if context is not None:
+            if context.EmittingData:
+                context.DataByteLocations.add(int(location))
+            else:
+                context.DataByteLocations.discard(int(location))
         self.memspace[location] = value & 0xff
+
+    def patchbyte(self, location, value):
+        """Patch an already-emitted byte without changing assembly metadata."""
+        location = int(location)
+        if location < 0 or location >= len(self.memspace):
+            self.raiseerror("190 Physical Address OverFlow %06x" % location)
+        self.memspace[location] = int(value) & 0xff
 
     def getwordmem(self, index):
         index = int(index)
@@ -1466,13 +1512,14 @@ class microcpu:
             return None
         return tresult  # (filename, line)
     
-    def FindWhatLine(self, address, bank=None):
+    def FindWhatLine(self, address, bank=None, exact=False):
         global FileLineData
         physical = self.physical_code_location(address, bank)
-        tresult = FileLineData.get_line_info(physical, False)
+        tresult = FileLineData.get_line_info(physical, exact)
 
         if tresult is None or len(tresult) < 2:
-            print(f"No good line match found for address {physical:06x}")
+            if not exact:
+                print(f"No good line match found for address {physical:06x}")
             return ""
 
         return "%s:%d" % tresult
@@ -2388,6 +2435,11 @@ class microcpu:
             sys.stdout.flush()
             self.optPOPNULL(address)
             rawdata = sys.stdin.readline(256)
+            if rawdata == "":
+                # READSI has no guest-visible EOF status. Stop the emulator
+                # cleanly instead of returning an empty command forever to
+                # interactive guest shells such as BASIC's MainLoop.
+                raise SystemExit(0)
             i = address
             for c in rawdata:
                 if ord(c) > 31:
@@ -2788,12 +2840,46 @@ class microcpu:
 
             PrevPC = self.pc
 
+            trace_tail = context.TraceTail
+            if trace_tail is not None:
+                trace_pc = self.pc & 0xffff
+                physical_pc = self.code_address(trace_pc)
+                trace_opcode = self.memspace[physical_pc]
+                trace_size = self.op_size[trace_opcode]
+                trace_argument = (
+                    self.getwordmem(physical_pc + 1) if trace_size == 3 else 0
+                )
+                trace_opname = (
+                    OPTSYM[trace_opcode]
+                    if trace_opcode < len(OPTSYM)
+                    else f"OP{trace_opcode:02x}"
+                )
+                trace_cs, trace_ds, trace_es = self.CS, self.DS, self.ES
+
             # Optional debug disassembly
-            if context.Debug >= DBG_RUN:
+            if context.Debug >= DBG_RUN and trace_tail is None:
                 DissAsm(self.pc, 1, self)
                 context.GlobalOptCnt += 1
 
             ReturnCode = run_c(1, ReturnCode)
+
+            if trace_tail is not None:
+                trace_tail.append({
+                    "pc": trace_pc,
+                    "next_pc": self.pc & 0xffff,
+                    "opname": trace_opname,
+                    "argument": trace_argument & 0xffff,
+                    "sp": self.hwstacksp,
+                    "stack": " ".join(
+                        f"{int(value):04x}"
+                        for value in self.hwstack[
+                            max(0, self.hwstacksp - 4):self.hwstacksp
+                        ]
+                    ),
+                    "ds": trace_ds,
+                    "es": trace_es,
+                    "cs": trace_cs,
+                })
 
             return ReturnCode
 
@@ -3022,11 +3108,33 @@ class microcpu:
             sys.exit(0)
         elif code == RC_STACK_UNDERFLOW:
             print(f"Stack Underflow: {self.pc:04x}")
+            trace_tail = getattr(current_context, "TraceTail", None)
+            if trace_tail:
+                print(
+                    "Instruction trace tail (oldest first; %d records):"
+                    % len(trace_tail)
+                )
+                for record in trace_tail:
+                    source = self.FindWhatLine(
+                        record["pc"], bank=record.get("cs")
+                    )
+                    print(
+                        "  {pc:04x}->{next_pc:04x} {opname:<8} arg={argument:04x} "
+                        "sp={sp:02x} top=[{stack}] DS={ds:02x} ES={es:02x} "
+                        "CS={cs:02x} {source}".format(
+                            source=source or "", **record
+                        )
+                    )
         elif code == RC_STACK_OVERFLOW:
             print(f"Stack Overflow: {self.pc:04x}")
         elif code == RC_USER_HALT:
             print(f"^C at {self.pc:04x}")
-            debugger("",current_context)
+            global _sigint_debugger_active
+            _sigint_debugger_active = True
+            try:
+                debugger("", current_context)
+            finally:
+                _sigint_debugger_active = False
         elif code == RC_INVALID_INPUT:
             print(f"Non numeric User Input")
         elif code == RC_DISK_SEEK_FAIL:
@@ -3367,7 +3475,7 @@ def Str2Byte(instr):
     return Str2Word(instr) & 0xff
 
 
-def DissAsm(start, length, CPU):
+def DissAsm(start, length, CPU, skip_nops=False):
     # The DissAsm is not really required for interpitation of the code, but is a usefull tool for debugging
     # The need for the CPU.json file is just used by this module, (and debugger) so a 'speed optimized'
     # version of the code would not need CPU.json at all.
@@ -3381,11 +3489,49 @@ def DissAsm(start, length, CPU):
     P1=0
     PI=0
     PII=0
+    bank = CPU.CS
+    code_labels = {
+        name: value for name, value in context.FileLabels.items()
+        if context.CodeLabelBanks.get(name) == bank
+    }
+    label_offsets = {
+        int(value) & 0xffff for value in code_labels.values()
+        if isinstance(value, int)
+    }
     while i < endstop:
         OUTLINE = ""
         FoundLabels = ""
-        physical_i = CPU.physical_address(CPU.CS, i)
+        if i < 0 or i > 0xffff:
+            safeprint(f"ERR: disassembly offset {i:#x} is outside CS{bank:02x}")
+            break
+        physical_i = CPU.physical_address(bank, i)
         optcode = CPU.memspace[physical_i]
+        if skip_nops and physical_i in context.DataByteLocations:
+            data_end = i
+            while (data_end < endstop and data_end <= 0xffff and
+                   CPU.physical_address(bank, data_end) in context.DataByteLocations and
+                   data_end - i < 16):
+                data_end += 1
+            safeprint(
+                f"DATA CS{bank:02X}:0x{i:04X} ({data_end - i} bytes)",
+                file=DebugOut,
+            )
+            hexdump(physical_i, data_end - i, CPU)
+            i = data_end
+            continue
+        if skip_nops and optcode == 0 and i not in label_offsets:
+            nop_end = i
+            while (nop_end < endstop and nop_end <= 0xffff and
+                   nop_end not in label_offsets and
+                   CPU.memspace[CPU.physical_address(bank, nop_end)] == 0):
+                nop_end += 1
+            if nop_end - i >= 4:
+                safeprint(
+                    f"... CS{bank:02X}:0x{i:04X}-0x{nop_end - 1:04X} "
+                    f"({nop_end - i} NOPs)", file=DebugOut
+                )
+                i = nop_end
+                continue
         if str(optcode) in OPTDICT:
             if (OPTDICT[str(optcode)][2] == 3):
                 P1 = CPU.getwordmem(physical_i + 1)
@@ -3411,10 +3557,6 @@ def DissAsm(start, length, CPU):
         DispRef = False
         # We are trying to find if the Direct value, Indirect and double indirect values are Labeled
         # File labels for current PC
-        code_labels = {
-            name: value for name, value in context.FileLabels.items()
-            if context.CodeLabelBanks.get(name, CPU.CS) == CPU.CS
-        }
         Group1 = getkeyfromval(i, code_labels).strip()
         FoundLabels += " " + Group1
         # File labels for existing optcode argument
@@ -3425,7 +3567,11 @@ def DissAsm(start, length, CPU):
             Group3 = getkeyfromval(PI, context.FileLabels).strip()
             FoundLabels += " " + Group3
         FoundLabels=Sort_And_Combine_Labels(FoundLabels)
-        FoundLabels = CPU.FindWhatLine(physical_i)+" " + FoundLabels
+        # Avoid attributing unassembled zero-filled memory to the nearest
+        # preceding source line.  Only annotate exact emitted-byte mappings.
+        source_location = CPU.FindWhatLine(physical_i, exact=True)
+        if source_location:
+            FoundLabels = source_location + " " + FoundLabels
 
         if (optcode in OPTLIST):
             tos = f"{CPU.fetchStack(0):04x}" if CPU.hwstacksp > 0 else "----"
@@ -3437,16 +3583,16 @@ def DissAsm(start, length, CPU):
         if FoundLabels != "":
             OUTLINE += " # "+FoundLabels
         if not (optcode in OPTLIST):
-            bestmatch = 0xffff
-            bestmatchcode=""
-            for name, iaddr in code_labels.items():
-                if isinstance(iaddr,int):
-                    if iaddr > i and iaddr < bestmatch:
-                        bestmatch=iaddr
-                        bestmatchcode=name
+            bestmatch = endstop
+            for iaddr in code_labels.values():
+                if isinstance(iaddr, int) and i < iaddr < bestmatch:
+                    bestmatch = iaddr
+            data_end = min(i + 16, bestmatch, endstop)
+            if data_end <= i:
+                data_end = min(i + 1, endstop)
             safeprint("DATA-Segment:")
-            hexdump(physical_i,min(i+15,bestmatch)-i,CPU)
-            i = bestmatch
+            hexdump(physical_i, data_end - i, CPU)
+            i = data_end
         else:
             i = i + OPTDICT[str(optcode)][2]
         rstring = ""
@@ -3744,7 +3890,10 @@ def substitute_macro_params_only(line, filename, context, CPU):
         i += 1
 
         if i < len(line) and line[i].isdigit():
-            n = int(line[i])
+            start = i
+            while i < len(line) and line[i].isdigit():
+                i += 1
+            n = int(line[start:i])
             base = context.varcntstack[context.varbaseSP]
             idx = base + n
 
@@ -3752,7 +3901,6 @@ def substitute_macro_params_only(line, filename, context, CPU):
                 CPU.raiseerror(f"052 Macro %{n} not defined")
 
             out.append(context.MacroVars[idx])
-            i += 1
             continue
 
         # Preserve non-parameter % functions/ops for command-time handling.
@@ -5134,7 +5282,11 @@ def assemble_auto_bank_function(transaction, CPU, context):
             start_offset + size > usable_end):
         restore_auto_bank_checkpoint(transaction, CPU, context)
         next_bank = max(context.HighBank + 1, start_bank + 1)
-        while next_bank in context.DataSegments or next_bank in context.CodeSegments:
+        while next_bank <= 0xff and (
+                next_bank in context.DataSegments or
+                next_bank in context.CodeSegments or
+                next_bank in context.ReservedBanks or
+                context.TouchedBanks[next_bank]):
             next_bank += 1
         if next_bank > 0xff:
             CPU.raiseerror("Automatic code banking exhausted all CS banks")
@@ -5888,6 +6040,23 @@ def execute_assembler_command(cmd, CPU, context):
         if not target:
             CPU.raiseerror(f"AUTOBANK_CALL missing target {filename}:{context.FileLineNum}")
         return_label = create_new_unique()
+        if context.FarCodeMode:
+            target_symbol = IsLocalVar(target, context)
+            # SGET SegCS; PUSH return; PUSH bank; PUSH target; FJMPS.
+            # The bank operand is patched after automatic function placement.
+            bank_operand = int(context.address) + 7
+            context.FarCodeRelocations.append({
+                "target": target,
+                "target_symbol": target_symbol,
+                "bank_operand": bank_operand,
+                "source_file": context.ActiveFile,
+                "source_line": context.FileLineNum,
+            })
+            return (
+                f"@SGET SegCS ; @PUSH ${return_label} ; @PUSH 0 ; "
+                f"@PUSH {target} ; @FJMPS ; :{return_label} " +
+                rest[used:].lstrip()
+            )
         # Calls in startup/ordinary code can target a function that is later
         # relocated into another CS bank just as calls inside a captured
         # function can.  Record every automatic-banking call; final veneer
@@ -6216,7 +6385,6 @@ def emit_auto_bank_veneers(context, CPU):
         veneers[veneer_key] = relocation["veneer"]
         veneer_origins.setdefault(veneer_key, relocation)
 
-    veneer_start = 0x10000 - context.AutoBankVeneerBytes
     # Keep generated instructions attributable to the original call site.
     # The source file is especially important when a C function has been
     # relocated: the generated veneer has no useful standalone source file.
@@ -6277,13 +6445,24 @@ def emit_auto_bank_veneers(context, CPU):
             (f":{near_return}", source), ("@FRET", source),
         ))
 
+    veneer_starts = {}
+    for bank in veneer_lines:
+        veneer_starts[bank] = max(
+            context.SegmentHighWater[bank],
+            context.CodeAddresses.get(bank, 0) & 0xffff,
+        )
+        if veneer_starts[bank] >= 0x10000:
+            CPU.raiseerror(
+                f"No room for automatic call code in CS bank {bank:02x}"
+            )
+
     lines = []
     source_line_map = []
     for bank in sorted(veneer_lines):
         directive_source = veneer_lines[bank][0][1]
         lines.extend((
             f".CODE {bank}",
-            f".ORG 0x{veneer_start:04X}",
+            f".ORG 0x{veneer_starts[bank]:04X}",
         ))
         source_line_map.extend((directive_source, directive_source))
         for line, source in veneer_lines[bank]:
@@ -6292,12 +6471,14 @@ def emit_auto_bank_veneers(context, CPU):
 
     old_capture = context.AutoBankCaptureEnabled
     old_active = context.AutoBankActiveFunction
+    old_veneer_active = context.AutoBankVeneerActive
     old_segment = context.CodeSegment
     old_address = context.address
     old_legacy_entry = context.LegacyEntry
     old_legacy_entry_bank = context.LegacyEntryBank
     context.AutoBankCaptureEnabled = False
     context.AutoBankActiveFunction = None
+    context.AutoBankVeneerActive = True
     with tempfile.NamedTemporaryFile(
             mode="w", suffix=".asm", prefix="cpu24-auto-veneers-", delete=False) as source:
         source.write("\n".join(lines))
@@ -6307,11 +6488,9 @@ def emit_auto_bank_veneers(context, CPU):
         loadfile(source_name, context.address, CPU, context.LORGFLAG,
                  context.LocalID, context, source_line_map=source_line_map)
         for bank in veneer_lines:
-            end = context.CodeAddresses.get(bank, veneer_start)
-            if end < veneer_start:
+            if context.SegmentHighWater[bank] < veneer_starts[bank]:
                 CPU.raiseerror(
-                    f"Automatic code veneers exceed the {context.AutoBankVeneerBytes} "
-                    f"byte reservation in CS bank {bank}"
+                    f"Automatic call code wrapped past CS bank {bank:02x}"
                 )
     finally:
         if context.KeepDynamicLibraries:
@@ -6320,6 +6499,7 @@ def emit_auto_bank_veneers(context, CPU):
             os.unlink(source_name)
         context.AutoBankCaptureEnabled = old_capture
         context.AutoBankActiveFunction = old_active
+        context.AutoBankVeneerActive = old_veneer_active
         context.CodeSegment = old_segment
         context.MacroData["CURRENT_CODE_BANK"] = str(old_segment)
         context.MacroPCount["CURRENT_CODE_BANK"] = 0
@@ -6332,7 +6512,7 @@ def resolve_all_forward_references(context, CPU):
     #
     #
     # --------------------------------------------------
-    if CPU_PROFILE == "cpu24":
+    if CPU_PROFILE == "cpu24" and not context.FarCodeMode:
         emit_auto_bank_veneers(context, CPU)
     # Resolve forward references (FWORDLIST)
     # --------------------------------------------------
@@ -6408,8 +6588,23 @@ def resolve_all_forward_references(context, CPU):
 
             if ref.delta:
                 v = v + Str2Word(ref.delta)
-            CPU.insertbyte(int(vaddress), CPU.lowbyte(v), context)
-            CPU.insertbyte(int(vaddress+1), CPU.highbyte(v), context)                            
+            CPU.patchbyte(int(vaddress), CPU.lowbyte(v))
+            CPU.patchbyte(int(vaddress+1), CPU.highbyte(v))
+
+    if context.FarCodeMode:
+        for relocation in context.FarCodeRelocations:
+            target = relocation["target_symbol"]
+            bank = context.CodeLabelBanks.get(target)
+            if bank is None:
+                bank = context.CodeLabelBanks.get(relocation["target"])
+            if bank is None:
+                CPU.raiseerror(
+                    f"Unresolved far-call code bank for {target} "
+                    f"{relocation['source_file']}:{relocation['source_line']}"
+                )
+            address = int(relocation["bank_operand"])
+            CPU.patchbyte(address, int(bank) & 0xff)
+            CPU.patchbyte(address + 1, (int(bank) >> 8) & 0xff)
 
         if context.address > context.highaddress:
             context.highaddress = context.address
@@ -6418,6 +6613,9 @@ def resolve_all_forward_references(context, CPU):
 
 def debugger(passline, context: AssemblerContext):
     global InDebugger, breakpoints, tempbreakpoints, EchoFlag, watchbreaks
+    class BankedAddress(int):
+        """An integer physical address that retains explicit BANK: notation."""
+
     startrange = 0
     stoprange = 0
     redoword = "Null"
@@ -6426,6 +6624,8 @@ def debugger(passline, context: AssemblerContext):
     cmdword = ""
 
     def code_target(value, raw=None):
+        if isinstance(value, BankedAddress) or int(value) > 0xffff:
+            return int(value) & 0xffffff
         bank = CPU.CS if CPU.SegmentMode else 0
         if raw:
             symbol = IsLocalVar(raw, context)
@@ -6435,6 +6635,8 @@ def debugger(passline, context: AssemblerContext):
         return CPU.physical_address(bank, value)
 
     def data_target(value, raw=None):
+        if isinstance(value, BankedAddress) or int(value) > 0xffff:
+            return int(value) & 0xffffff
         bank = CPU.active_data_segment()
         if raw:
             symbol = IsLocalVar(raw, context)
@@ -6442,6 +6644,30 @@ def debugger(passline, context: AssemblerContext):
                 symbol, context.DataLabelBanks.get(raw, bank)
             )
         return CPU.physical_address(bank, value)
+
+    def banked_address(raw):
+        """Resolve BANK:ADDRESS or BANK:SYMBOL to a physical address."""
+        bank_text, address_text = raw.split(":", 1)
+        try:
+            bank = int(bank_text, 0)
+        except ValueError:
+            bank = int(bank_text, 10)
+        if not 0 <= bank <= 0xff:
+            raise ValueError("data bank must be 0..255")
+        try:
+            offset = int(address_text, 0)
+        except ValueError:
+            try:
+                offset = int(address_text, 10)
+            except ValueError:
+                offset = FindHistoricVal(
+                    address_text, CPU.code_address(CPU.pc), context
+                )
+            if offset is None:
+                raise ValueError(f"unknown address or symbol: {address_text}")
+        if not 0 <= offset <= 0xffff:
+            raise ValueError("data offset must be 0..65535")
+        return BankedAddress(CPU.physical_address(bank, offset))
 
     def set_code_target(value, raw=None):
         physical = code_target(value, raw)
@@ -6479,6 +6705,7 @@ def debugger(passline, context: AssemblerContext):
         arglist = []
         rawlist = []
         argcnt = 0
+        arg_parse_failed = False
         (thisword, size) = nextword(cmdline)
         cmdline = cmdline[size:]
         varval = 0
@@ -6488,10 +6715,15 @@ def debugger(passline, context: AssemblerContext):
             thisword=" "
         while thisword != "":            
             rawlist.append(thisword)
-            if cmdword in ("dhex", "dhexi") and ":" in thisword:
-                # The command handler parses BANK:ADDRESS after generic token
-                # collection; do not feed it to the numeric parser here.
-                pass
+            if re.fullmatch(r"(?:\d+|0[xX][0-9a-fA-F]+):.+", thisword):
+                # Normalize BANK:ADDRESS and BANK:SYMBOL once for all commands.
+                try:
+                    arglist.append(banked_address(thisword))
+                except (ValueError, TypeError) as error:
+                    safeprint(f"ERR: Invalid banked address {thisword}: {error}")
+                    arglist.append(0)
+                    arg_parse_failed = True
+                argcnt += 1
             elif not looks_numeric(thisword) and (thisword[0].isalpha() or thisword[0] == "_"):
                 varval = FindHistoricVal(
                     thisword, CPU.code_address(CPU.pc), context
@@ -6523,23 +6755,44 @@ def debugger(passline, context: AssemblerContext):
                 thisword="0"
             cmdline = cmdline[size:]
 # at this point cmdword == a possible comand and arglist is a group of 16b numbers if any given.
+        if arg_parse_failed:
+            continue
         if cmdword == "Null":
             # Do nothing
             continue
         if cmdword == "d":
+            saved_cs = CPU.CS
+            banked_start = argcnt > 0 and isinstance(arglist[0], BankedAddress)
             if argcnt > 0:
-                startrange = int(arglist[0])
-                stoprange = startrange+3
-            if argcnt > 1:
-                stoprange = int(arglist[1])
-            if argcnt == 0:
-                if stoprange != 0:
-                    startrange = stoprange
+                if banked_start:
+                    physical_start = int(arglist[0]) & 0xffffff
+                    CPU.CS = (physical_start >> 16) & 0xff
+                    startrange = physical_start & 0xffff
                 else:
-                    startrange = CPU.pc
-                stoprange = startrange+42
-            safeprint("Range of DissAsmby %04x - %04x" % ( startrange, stoprange))
-            stoprange = DissAsm(startrange, stoprange - startrange, CPU)
+                    startrange = int(arglist[0])
+                length = 3
+            else:
+                startrange = stoprange if stoprange != 0 else CPU.pc
+                length = 42 if stoprange == 0 else 3
+            if argcnt > 1:
+                if banked_start:
+                    if isinstance(arglist[1], BankedAddress):
+                        end_physical = int(arglist[1]) & 0xffffff
+                        length = end_physical - int(arglist[0])
+                    else:
+                        length = int(arglist[1])
+                else:
+                    # Preserve the original unbanked start/end-address form.
+                    length = int(arglist[1]) - startrange
+            if length < 0 or length > 0x10000 - startrange:
+                CPU.CS = saved_cs
+                safeprint("ERR: disassembly range crosses the code segment boundary")
+                continue
+            stoprange = startrange + length
+            safeprint("Range of DissAsmby %02x:%04x - %02x:%04x" %
+                      (CPU.CS, startrange, CPU.CS, stoprange))
+            DissAsm(startrange, length, CPU)
+            CPU.CS = saved_cs
             continue
         if cmdword == "ps":
             depth = CPU.hwstacksp
@@ -6637,15 +6890,19 @@ def debugger(passline, context: AssemblerContext):
                 for index, arg in enumerate(arglist):
                     raw = rawlist[index] if index < len(rawlist) else None
                     try:
-                        if isinstance(arg, int):
+                        if isinstance(arg, BankedAddress) or int(arg) > 0xffff:
+                            physical = int(arg) & 0xffffff
+                            v = physical & 0xffff
+                        elif isinstance(arg, int):
                             v = int(arg)
+                            physical = data_target(v, raw)
                         else:
                             v = int(arg, 0)    # string with base auto-detect
+                            physical = data_target(v, raw)
                     except Exception as e:
                         safeprint(f"ERR: Invalid address: {arg} ({e})")
                         continue
 
-                    physical = data_target(v, raw)
                     bank = (physical >> 16) & 0xff
                     SInfo = f"{bank:02x}:{v:04x}:"
                     w1 = CPU.getwordmem(physical)
@@ -6894,53 +7151,32 @@ def debugger(passline, context: AssemblerContext):
         if cmdword == "hex":
             if argcnt > 0:
                 arglist[0]=int(arglist[0], 0) if isinstance(arglist[0], str) else arglist[0]
+                explicit_bank = isinstance(arglist[0], BankedAddress) or int(arglist[0]) > 0xffff
                 if argcnt == 1:
-                    startv = arglist[0]  # allows 0x...
+                    startv = (arglist[0] & 0xffff) if explicit_bank else arglist[0]
                     length = 16
                 else:
                     arglist[1]=int(arglist[1], 0) if isinstance(arglist[1], str) else arglist[1]
-                    startv = arglist[0]
+                    startv = (arglist[0] & 0xffff) if explicit_bank else arglist[0]
                     length = arglist[1]
                 if length < 0:
                     length = 0  # Avoid negatives
-                hexdump(startv, length, CPU)
+                hexdump(startv, length, CPU, bank=(arglist[0] >> 16) & 0xff if explicit_bank else None)
             else:
                 safeprint("ERR: Need to specify what to print")
             continue
-        if cmdword == "hexi":
-            if argcnt > 0:
-                arglist[0]=int(arglist[0], 0) if isinstance(arglist[0], str) else arglist[0]
-                if argcnt == 1:
-                    startv = CPU.getwordat(arglist[0])  # dereference pointer
-                    length = 16
-                else:
-                    arglist[1]=int(arglist[1], 0) if isinstance(arglist[1], str) else arglist[1]
-                    startv = CPU.getwordat(arglist[0])
-                    length = arglist[1]
-                if length < 0:
-                    length = 0
-                hexdump(startv, length, CPU)
-            else:
-                safeprint("ERR: Need pointer label and optional length")
-            continue
-        if cmdword in ("dhex", "dhexi"):
+        if cmdword in ("dhex", "dhexi", "hexi"):
             if rawlist:
-                explicit_bank = ":" in rawlist[0]
+                explicit_bank = arglist and (isinstance(arglist[0], BankedAddress) or arglist[0] > 0xffff)
                 if explicit_bank:
-                    bank_text, address_text = rawlist[0].split(":", 1)
-                    try:
-                        bank = int(bank_text, 0)
-                        startv = int(address_text, 0)
-                    except ValueError:
-                        safeprint("ERR: Banked data address must be BANK:ADDRESS")
-                        continue
-                    if not 0 <= bank <= 0xff:
-                        safeprint("ERR: Data bank must be 0..255")
-                        continue
+                    source = int(arglist[0]) & 0xffffff
+                    bank = (source >> 16) & 0xff
+                    startv = source & 0xffff
                     length = (
-                        int(rawlist[1], 0) if len(rawlist) > 1 else 16
+                        int(arglist[1], 0)
+                        if len(arglist) > 1 and isinstance(arglist[1], str)
+                        else int(arglist[1]) if len(arglist) > 1 else 16
                     )
-                    source = CPU.physical_address(bank, startv)
                 elif argcnt > 0:
                     startv = int(arglist[0], 0) if isinstance(arglist[0], str) else arglist[0]
                     source = data_target(startv, rawlist[0])
@@ -6952,7 +7188,8 @@ def debugger(passline, context: AssemblerContext):
                 else:
                     safeprint("ERR: Need data address and optional length")
                     continue
-                if cmdword == "dhexi":
+                if cmdword in ("dhexi", "hexi"):
+                    bank = (source >> 16) & 0xff
                     startv = CPU.getwordmem(source)
                 if length < 0:
                     length = 0
@@ -7163,7 +7400,7 @@ def debugger(passline, context: AssemblerContext):
             else:
                 for index, ii in enumerate(arglist):
                     raw = rawlist[index] if index < len(rawlist) else None
-                    context.watchpoints.append(data_target(Str2Word(ii), raw))
+                    context.watchpoints.append(data_target(ii, raw))
         if cmdword == "cw":
             safeprint("Clearing watchs")
             context.watchpoints.clear()
@@ -7227,9 +7464,10 @@ def debugger(passline, context: AssemblerContext):
                 ("d", "DissAsm $1 $2"),
                 ("g","goto $1"),
                 ("h", "this test"),
-                ("hex", "Print code/physical hexdump $1[-$2]"),
-                ("dhex", "Print DS/label-bank hexdump $1[-$2]"),
-                ("dhexi", "Dereference in DS/label-bank, then dump"),
+                ("hex", "Dump physical or BANK:ADDRESS memory"),
+                ("dhex", "Dump DS/label-bank or BANK:ADDRESS memory"),
+                ("hexi", "Dereference in data bank, then dump"),
+                ("dhexi", "Dereference in data bank, then dump"),
                 ("l", "DissAsm from line"),
                 ("m", "modify or edit memory"),
                 ("n", "Do one step"),
@@ -7523,7 +7761,11 @@ def is_exc01_file(filename):
 
 def exc01_descriptors(context):
     """Return (type, memory segment, 512-byte count) records."""
-    high_water = dict(context.SegmentHighWater)
+    high_water = {
+        bank: int(size)
+        for bank, size in enumerate(context.SegmentHighWater)
+        if size
+    }
 
     # The entry point and initial DS must name loadable Memory Segments even
     # when their allocated bytes happen to be all zero.
@@ -7683,6 +7925,7 @@ def load_exc01(filename, CPU, context):
             image[payload_offset:payload_offset + size], dtype=np.uint8
         )
         context.SegmentHighWater[bank] = size
+        context.TouchedBanks[bank] = True
         if record_type == EXC01_TYPE_CODE:
             context.CodeSegments.add(bank)
         else:
@@ -7722,6 +7965,8 @@ def main():
     current_context = context        # GLobal for the functions that are too deeep to pass context too.
     if CPU_PROFILE == "cpu24":
         context.define_macro("CPU24", "1", LAUNCHER_FILE, LAUNCHER_FILE, 0)
+        context.MacroData["FAR_CODE_MODE"] = "0"
+        context.MacroPCount["FAR_CODE_MODE"] = 0
     context.DEFMEMSIZE = MAXPHYSMEM if CPU_PROFILE == "cpu24" else 0x10000
     CPU = microcpu(0, context.DEFMEMSIZE)
     context.address = 0
@@ -7797,6 +8042,7 @@ def main():
                 DebugOut=sys.stdout
             elif arg == "-q":
                 context.QuietAssemblyOutput = True
+                print("Quiet Mode:")
             elif arg == "-K":
                 context.KeepDynamicLibraries = True
             elif arg == "-f":
@@ -7829,6 +8075,12 @@ def main():
                 EXGCRenderFlag = True
             elif arg == "--no_auto_bank" and CPU_PROFILE == "cpu24":
                 context.AutoBank = False
+            elif arg.startswith("--code-model=") and CPU_PROFILE == "cpu24":
+                model = arg.partition("=")[2].lower()
+                if model not in {"auto", "near", "far"}:
+                    safeprint("--code-model must be auto, near, or far")
+                    sys.exit(1)
+                context.CodeModel = model
             elif arg == "-w":
                 skipone = True
                 prpcmd = 1
@@ -7867,6 +8119,14 @@ def main():
             else:
                 files.append(arg)
 #    Entry = 0
+    if CPU_PROFILE == "cpu24":
+        context.FarCodeMode = int(context.CodeModel == "far")
+        context.MacroData["FAR_CODE_MODE"] = str(context.FarCodeMode)
+        context.MacroPCount["FAR_CODE_MODE"] = 0
+        if context.CodeModel == "near":
+            context.AutoBank = False
+        else:
+            context.AutoBank = True
     maxusedmem = 0
     exc_loaded = False
     exc_inputs = [filename for filename in files if is_exc01_file(filename)]
@@ -7989,8 +8249,9 @@ def main():
             copy_base = context.DataCopyBank << 16
             CPU.memspace[copy_base:copy_base + copy_length] = CPU.memspace[:copy_length]
             context.SegmentHighWater[context.DataCopyBank] = max(
-                context.SegmentHighWater.get(context.DataCopyBank, 0), copy_length
+                context.SegmentHighWater[context.DataCopyBank], copy_length
             )
+            context.TouchedBanks[context.DataCopyBank] = True
             context.DataSegments.add(context.DataCopyBank)
         if CPU_PROFILE == "cpu24" and not context.EntryExplicit:
             if context.LegacyEntry is not None:
@@ -8027,8 +8288,29 @@ def main():
     if context.Debug > 1:
         dprint(DBG_ASM,"Start of Run: Debug: %s: Watch: %s" % (context.Debug, context.watchword))
     if ListOut:
-        safeprint("-------0--Max:%04x------" % (maxusedmem),file=DebugOut)
-        DissAsm(0, maxusedmem, CPU)
+        # Keep the listing inside each 16-bit CS window.  maxusedmem is a
+        # physical high-water mark and cannot be used as one flat CS offset.
+        active_bank = context.CodeSegment
+        context.CodeAddresses[active_bank] = max(
+            context.CodeAddresses.get(active_bank, 0), context.address & 0xffff
+        )
+        old_cs = CPU.CS
+        for bank in sorted(context.CodeSegments):
+            code_end = max(
+                context.SegmentHighWater[bank],
+                context.CodeAddresses.get(bank, 0),
+                context.Entry + 1 if bank == context.EntryBank else 0,
+            )
+            code_end = min(int(code_end), 0x10000)
+            if code_end <= 0:
+                continue
+            CPU.CS = bank
+            safeprint(
+                f"\n===== CS{bank:02X} 0x0000-0x{code_end - 1:04X} =====",
+                file=DebugOut,
+            )
+            DissAsm(0, code_end, CPU, skip_nops=True)
+        CPU.CS = old_cs
     elif UseDebugger:
         debugger(firstcmd,context)
 

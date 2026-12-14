@@ -2,6 +2,12 @@
 M __LIB_DISKOS_LOADED 1
 I diskos.ref
 =REFCOUNT 0
+? BASIC_DISKOS_NEAR_HEAP
+M DiskOSHeapNew(VA) `@PUSHI %1 ; @PUSH %2 ; @CALL HeapNewObject`
+M DiskOSHeapNew(VV) `@PUSHI %1 ; @PUSHI %2 ; @CALL HeapNewObject`
+M DiskOSHeapDelete(VV) `@PUSHI %1 ; @PUSHI %2 ; @CALL HeapDeleteObject`
+ENDBLOCK
+! BASIC_DISKOS_NEAR_HEAP
 ? CPU24_SEGMENTED
 M DiskOSHeapNew(VA) `@PUSHI %1 ; @PUSH %2 ; @FCALL {DiskOSHeapCodeBank} HeapDSNewObjectFar`
 M DiskOSHeapNew(VV) `@PUSHI %1 ; @PUSHI %2 ; @FCALL {DiskOSHeapCodeBank} HeapDSNewObjectFar`
@@ -486,6 +492,19 @@ G LINE_EOF
 
 
 # Only one buffer supported (non-reentrant)
+? CPU24_SEGMENTED
+::DiskHeap            -1
+::DiskIOSector         0
+::DiskIOBuffer         0
+::FSDiskNumStore      -1
+::FSDiskIDStore       0
+::FSCreateTimeStore   0 0   # 32-bit
+::FSActiveFilesStore  0
+::FSHeaderFlagStore   0
+::FSHeadValidStore    0
+::FSFileBitMapStore $$0 * 128
+ENDBLOCK
+! CPU24_SEGMENTED
 :DiskHeap            -1
 :DiskIOSector         0
 :DiskIOBuffer         0
@@ -497,6 +516,7 @@ G LINE_EOF
 :FSHeadValidStore    0
 :FSFileBitMapStore
 . FSFileBitMapStore+128
+ENDBLOCK
 
 
 
@@ -3873,7 +3893,12 @@ G LINE_EOF
 @RET
 
 @ENDFUNCTION
+? CPU24_SEGMENTED
+::MEMERRMSG "ERR:MEM\0"
+ENDBLOCK
+! CPU24_SEGMENTED
 :MEMERRMSG "ERR:MEM"
+ENDBLOCK
 
 M SIZESINCECOMMENT diskos.ld
 @SIZESINCE

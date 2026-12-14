@@ -443,9 +443,9 @@ G OBJ_FLAG_LOC G OBJ_NEXT_LOC G HEAP_SIZE_LOC G HEAP_FIRST_OBJ_LOC
           @PRT "Object: " @PRTHEXI ObjectID
           @PUSHI ObjectID @SUB OBJ_HEAD_SIZE @PUSHS @AND 0xff
           @IF_ZERO
-             @PRT "( )"
+             @PRT " (FREE)"
           @ELSE
-             @PRT "(X)"
+             @PRT " (USED)"
           @ENDIF
           @POPNULL
           @PUSHI HeapID
@@ -457,13 +457,6 @@ G OBJ_FLAG_LOC G OBJ_NEXT_LOC G HEAP_SIZE_LOC G HEAP_FIRST_OBJ_LOC
           @POPNULL
           @PUSHI ObjectID @SUB OBJ_NEXT_LOC @PUSHS
           @PRTHEXTOP
-          @PUSHII ObjectID @AND 0xff
-          @IF_GE_A "0\0"
-             @IF_LE_A "z\0"
-                @PRT " " @PRTSI ObjectID
-             @ENDIF
-          @ENDIF
-          @POPNULL
           @PRTNL
        @ENDWHILE      
        @POPNULL

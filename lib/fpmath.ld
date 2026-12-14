@@ -17,6 +17,20 @@ G U32TOFP
 G I32TOFP
 G U16TOFP
 G I16TOFP
+G FPTOI32
+G FPTOI32U
+G S2FP_CODE
+G S2FP
+G FP_ABS
+G FP_NEG
+G FP_SGN
+G FP_TRUNC
+G FP_FLOOR
+G FP_POLY
+G FP_SCALE2
+G FP_SQRT
+
+
 
 G MUL24X24U
 G FP32_EXTRACT_PRODUCT
@@ -27,6 +41,7 @@ G FP2S_FORMAT_FIXED
 G FP2S_FORMAT_SCIENTIFIC
 G FP2S_ROUND_DIGITS
 G FP2S_TRIM_DIGITS
+G DIV24X24U
 
 
 = FP_INVALID     0x0001
@@ -34,6 +49,8 @@ G FP2S_TRIM_DIGITS
 = FP_OVERFLOW    0x0004
 = FP_UNDERFLOW   0x0008
 = FP_INEXACT     0x0010
+= ERROR_INVALID_INPUT -6
+= ERROR_INVALID_DIGIT -5
 = ERROR_INFINITY_CODE -4
 = ERROR_NAN_CODE -3
 = ERROR_INVALID_VALUE -2
@@ -52,6 +69,8 @@ G FP2S_TRIM_DIGITS
 0 0x3f80
 :FP32_CONST_NEG1   # Constant floating point -1
 0 0xbf80
+:FP32_CONST_NEGZERO # Constant floating piint -0    # +0 is just 0
+0 0x8000
 :FP32_CONST_2      #  Constant floating point 2
 0 0x4000
 :FP32_CONST_HALF   #  Constant floating point 0.5
@@ -63,15 +82,16 @@ G FP2S_TRIM_DIGITS
 :FP32_CONST_10K    # Constant floating point 10,000
 0x4000 0x461c
 :FP32_CONST_POW8   # Constant floating point 10^8
-0xbc20 0x4cb3
+0xbc20 0x4cbe
 :FP32_CONST_POW16  # Constant floating point 10^16
 0x1bca 0x5a0e
 :FP32_CONST_POW32  # Constant floating point 10^32
 0xc5ae 0x749d
-
+:FP32_CONST_NAN    # Constant NaN for error cases
+0x0000 0x7FC0
 G FP32_CONST_0 G FP32_CONST_TENTH G FP32_CONST_1 G FP32_CONST_2
 G FP32_CONST_HALF G FP32_CONST_10 G FP32_CONST_100 G FP32_CONST_10K
-G FP32_CONST_POW8 G FP32_CONST_POW8 G FP32_CONST_POW16 G FP32_CONST_POW32
+G FP32_CONST_POW8 G FP32_CONST_POW16 G FP32_CONST_POW32
 :FP_Status 0
 G FP_Status
 G FP2S_CLEAR_WORKSPACE
@@ -880,7 +900,7 @@ G FP2S_EXTRACT_DIGITS
 @EndLocals
 @POPRETURN
 @RET   
-
+@ENDFUNCTION
 
 # =================================
 # Support: MUL24X24U
@@ -1297,9 +1317,8 @@ G FP2S_EXTRACT_DIGITS
          @POP32I(V) Quotient
       @ENDIF
       @IF_NEQ_AV 26 Index
-         @PUSHI Remainder
-         @SHL 
-         @POPI Remainder
+         @Call32(V) SHL32_1 Remainder
+         @POP32I(V) Remainder
       @ENDIF
    @Next Index
 
@@ -2445,5 +2464,1286 @@ M GetOffset @PUSHI %1 @ADD %2 @PUSHS
 @RET
 @ENDFUNCTION
 
+# ==========================================
+# S2FP_CODE(StrPtr):(Result32,Status)
+#
+# String to IEEE-754 binary32 floating point.
+#
+# Status:
+#    0                  Success
+#    ERROR_INVALID_INPUT Invalid string
+#    FP_OVERFLOW         Overflow
+#    FP_UNDERFLOW        Underflow to zero
+#
+# Retain up to 9 significant decimal digits.
+# Round discarded digits to nearest even.
+# ==========================================
 
+M S2FP_ADVANCE @INCI StrPtr @LOADBII StrPtr @POPI CurChar
+
+@FUNCTION S2FP_CODE
+:S2FP_CODE
+@PUSHRETURN
+@Locals
+
+   @Local StrPtr
+   @Local CurChar
+   @Local32 Result
+   @Local32 NumberPart
+   @Local Sign
+   @Local DigitCount
+   @Local GuardDigit
+   @Local Sticky
+   @Local DecimalPointSeen
+   @Local AnyMantissaDigitSeen
+   @Local Scale10
+   @Local Status
+
+   @POPI StrPtr
+
+   @M32A2V $$$0 Result
+   @M32A2V $$$0 NumberPart
+
+   @MA2V 1 Sign
+   @MA2V 0 DigitCount
+   @MA2V -1 GuardDigit
+   @MA2V 0 Sticky
+   @MA2V 0 DecimalPointSeen
+   @MA2V 0 AnyMantissaDigitSeen
+   @MA2V 0 Scale10
+   @MA2V 0 Status
+
+   @LOADBII StrPtr @POPI CurChar
+
+   # Optional leading sign.
+
+   @IF_EQ_AV "-\0" CurChar
+      @MA2V -1 Sign
+      @S2FP_ADVANCE
+   @ELSE
+      @IF_EQ_AV "+\0" CurChar
+         @S2FP_ADVANCE
+      @ENDIF
+   @ENDIF
+
+   # ======================================
+   # Parse mantissa.
+   #
+   # Continue while CurChar is a digit
+   # or decimal point.
+   # ======================================
+
+   @WHEN
+      @PUSH 0
+      @PUSHI CurChar
+      @IF_INRANGE_AB "0\0" "9\0"
+         @SWP @POPNULL @PUSH 1 @SWP
+      @ELSE
+         @IF_EQ_A ".\0"
+            @SWP @POPNULL @PUSH 1 @SWP
+         @ENDIF
+      @ENDIF
+      @POPNULL
+   @DO_NOTZERO
+      @POPNULL
+
+      @IF_EQ_AV ".\0" CurChar
+         @IF_NEQ_AV 0 DecimalPointSeen
+            @MA2V ERROR_INVALID_INPUT Status
+            @JMP S2FP_CODE_EXIT
+         @ENDIF
+         @MA2V 1 DecimalPointSeen
+      @ELSE
+         @MA2V 1 AnyMantissaDigitSeen
+
+         @IF_NEQ_AV 0 DecimalPointSeen
+            @DECI Scale10
+         @ENDIF
+
+         # Ignore leading zeros only.
+         # Once DigitCount is nonzero, all
+         # subsequent digits are significant.
+
+         @PUSHI DigitCount
+         @PUSHI CurChar
+         @SUB "0\0"
+         @ORS
+
+         @IF_NOTZERO
+            @POPNULL
+
+            @PUSHI DigitCount
+            @IF_LT_A 9
+               @POPNULL
+               @INCI DigitCount
+
+               # NumberPart = NumberPart*10 + digit
+
+               @Call32(VA) MUL32U NumberPart $$$10
+
+               @PUSHI CurChar
+               @SUB "0\0"
+               @PUSH 0
+
+               @CALL ADD32U
+               @POP32I(V) NumberPart
+            @ELSE
+               @POPNULL
+               @INCI Scale10
+
+               @IF_EQ_AV -1 GuardDigit
+                  @PUSHI CurChar
+                  @SUB "0\0"
+                  @POPI GuardDigit
+               @ELSE
+                  @IF_NEQ_AV "0\0" CurChar
+                     @MA2V 1 Sticky
+                  @ENDIF
+               @ENDIF
+            @ENDIF
+         @ELSE
+            @POPNULL
+         @ENDIF
+      @ENDIF
+
+      @S2FP_ADVANCE
+   @ENDWHEN
+   @POPNULL
+
+   @IF_EQ_AV 0 AnyMantissaDigitSeen
+      @MA2V ERROR_INVALID_INPUT Status
+      @JMP S2FP_CODE_EXIT
+   @ENDIF
+
+   # ======================================
+   # Parse optional exponent.
+   #
+   # Reuse DecimalPointSeen for exponent sign.
+   # Keep exponent magnitude on the stack.
+   # Scale10 already contains mantissa scaling.
+   # ======================================
+
+   @MA2V 1 DecimalPointSeen
+
+   @PUSH 0
+   @IF_EQ_AV "e\0" CurChar
+      @POPNULL @PUSH 1
+   @ENDIF
+   @IF_EQ_AV "E\0" CurChar
+      @POPNULL @PUSH 1
+   @ENDIF
+
+   @IF_NOTZERO
+      @POPNULL
+      @S2FP_ADVANCE
+
+      @IF_EQ_AV "-\0" CurChar
+         @MA2V -1 DecimalPointSeen
+         @S2FP_ADVANCE
+      @ELSE
+         @IF_EQ_AV "+\0" CurChar
+            @S2FP_ADVANCE
+         @ENDIF
+      @ENDIF
+
+      # At least one exponent digit required.
+
+      @PUSHI CurChar
+      @IF_INRANGE_AB "0\0" "9\0"
+         @POPNULL
+      @ELSE
+         @POPNULL
+         @MA2V ERROR_INVALID_INPUT Status
+         @JMP S2FP_CODE_EXIT
+      @ENDIF
+
+      # Exponent accumulator remains on stack.
+
+      @PUSH 0
+
+      @WHEN
+         @PUSHI CurChar
+         @IF_INRANGE_AB "0\0" "9\0"
+            @POPNULL @PUSH 1
+         @ELSE
+            @POPNULL @PUSH 0
+         @ENDIF
+      @DO_NOTZERO
+         @POPNULL
+
+         # Stack: Exponent
+
+         @IF_LT_A 1000
+            @PUSH 10
+            @CALL MUL
+
+            @PUSHI CurChar
+            @SUB "0\0"
+            @ADDS
+
+            @IF_GT_A 1000
+               @POPNULL @PUSH 1000
+            @ENDIF
+         @ENDIF
+
+         @S2FP_ADVANCE
+      @ENDWHEN
+      @POPNULL
+
+      # Stack: Exponent
+
+      @IF_EQ_AV -1 DecimalPointSeen
+         @COMP2
+      @ENDIF
+
+      @ADDI Scale10
+      @POPI Scale10
+   @ELSE
+      @POPNULL
+   @ENDIF
+
+      # The entire input string must have been consumed.
+   @IF_NEQ_AV 0 CurChar
+      @MA2V ERROR_INVALID_INPUT Status
+      @JMP S2FP_CODE_EXIT
+   @ENDIF
+   # ======================================
+   # Zero requires no further conversion.
+   # Sign is applied at common exit.
+   # ======================================
+
+   @IF_EQ_AV 0 DigitCount
+      @JMP S2FP_CODE_EXIT
+   @ENDIF
+
+   # ======================================
+   # Round retained decimal significand.
+   #
+   # Guard > 5: Round up.
+   # Guard = 5: Round up if sticky or odd.
+   # Guard < 5: Leave unchanged.
+   #
+   # Guard = -1 means no discarded digits.
+   # ======================================
+
+   @PUSHI GuardDigit
+   @IF_GT_A 5
+      @POPNULL
+      @Call32(VA) ADD32U NumberPart $$$1
+      @POP32I(V) NumberPart
+   @ELSE
+      @POPNULL
+
+      @IF_EQ_AV 5 GuardDigit
+         @PUSHI NumberPart
+         @AND 1
+         @PUSHI Sticky
+         @ORS
+
+         @IF_NOTZERO
+            @POPNULL
+            @Call32(VA) ADD32U NumberPart $$$1
+            @POP32I(V) NumberPart
+         @ELSE
+            @POPNULL
+         @ENDIF
+      @ENDIF
+   @ENDIF
+
+   # Rounding may have increased the number
+   # of retained significant digits from 9 to 10.
+
+   @Call32(VA) CMP32U NumberPart $$$1000000000
+   @IF32_EQ
+      @INCI DigitCount
+   @ENDIF
+
+   # ======================================
+   # Calculate decimal scaling.
+   #
+   # Scale10 = ExplicitExponent
+   #         - FractionDigitCount
+   #         + DroppedDigitCount
+   # ======================================
+
+   # Test decimal order without allocating
+   # another local variable.
+
+   @PUSHI Scale10
+   @ADDI DigitCount
+   @SUB 1
+
+   @IF_GT_A 38
+      @POPNULL
+      @MA2V FP_OVERFLOW Status
+      @JMP S2FP_CODE_EXIT
+   @ENDIF
+
+   @IF_LT_A -46
+      @POPNULL
+      @MA2V FP_UNDERFLOW Status
+      @JMP S2FP_CODE_EXIT
+   @ENDIF
+
+   @POPNULL
+
+   # ======================================
+   # Convert integer significand to FP32.
+   # ======================================
+
+   @Call32(V) U32TOFP NumberPart
+   @POP32I(V) Result
+
+   # ======================================
+   # Apply decimal scaling.
+   # ======================================
+
+   @PUSHI Scale10
+   @WHILE_GT_A 0
+      @POPNULL
+
+      @Call32(VV) FP_MUL Result FP32_CONST_10
+      @POP32I(V) Result
+
+      @DECI Scale10
+      @PUSHI Scale10
+   @ENDWHILE
+   @POPNULL
+
+   @PUSHI Scale10
+   @WHILE_LT_A 0
+      @POPNULL
+
+      @Call32(VV) FP_DIV Result FP32_CONST_10
+      @POP32I(V) Result
+
+      @INCI Scale10
+      @PUSHI Scale10
+   @ENDWHILE
+   @POPNULL
+
+   # ======================================
+   # Check overflow.
+   # Exponent field of 255.
+   # ======================================
+
+   @PUSHI Result+2
+   @AND 0x7f80
+
+   @IF_EQ_A 0x7f80
+      @POPNULL
+      @MA2V FP_OVERFLOW Status
+      @JMP S2FP_CODE_EXIT
+   @ENDIF
+   @POPNULL
+
+   # ======================================
+   # Check underflow to zero.
+   # ======================================
+
+   @PUSHI Result
+   @PUSHI Result+2
+   @AND 0x7fff
+   @ORS
+
+   @IF_ZERO
+      @POPNULL
+      @MA2V FP_UNDERFLOW Status
+   @ELSE
+      @POPNULL
+   @ENDIF
+
+:S2FP_CODE_EXIT
+
+   @IF_EQ_AV 0 Status
+      # Apply sign, including negative zero.
+
+      @IF_EQ_AV -1 Sign
+         @PUSHI Result+2
+         @OR 0x8000
+         @POPI Result+2
+      @ENDIF
+   @ELSE
+      @M32A2V $$$0 Result
+   @ENDIF
+
+   @PUSH32I(V) Result
+   @PUSHI Status
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION        
+# =================================
+# S2FP(string):Float
+# Simplified S2FP for most common use cases
+# =================================
+@FUNCTION S2FP
+:S2FP
+@PUSHRETURN
+   @CALL S2FP_CODE
+   @IF_NOTZERO
+      @PRTLN "Floating Point Error"
+      @POPNULL
+   @ELSE
+      @POPNULL
+   @ENDIF
+@POPRETURN
+@RET
+@ENDFUNCTION
+# ===================================
+# FPTOINT_CORE(float Value):
+#    (uint32 Magnitude, Sign16, Status16)
+#
+# Convert FP32 to unsigned integer magnitude.
+# Truncate fractional bits toward zero.
+# Sign is returned separately.
+# Magnitude is zero on failure.
+# ===================================
+@FUNCTION FPTOINT_CORE
+:FPTOINT_CORE
+@PUSHRETURN
+@Locals
+    @Local32 Value
+    @Local Sign
+    @Local Exponent
+    @Local32 Mantissa
+    @Local ReturnCode
+    @Local32 Magnitude
+    @Local Limit
+
+    @POP32I(V) Value
+
+    @MA2V 0 ReturnCode
+    @M32A2V $$$0 Magnitude
+
+    @Call32(V) FP32_UNPACK Value
+    @POPI4 Mantissa+2 Mantissa Exponent Sign
+
+    # Reject Infinity and NaN.
+
+    @IF_EQ_AV 255 Exponent
+       @MA2V FP_INVALID ReturnCode
+       @JMP FPTOINT_CORE_EXIT
+    @ENDIF
+
+    # Values with magnitude less than 1.0
+    # truncate to zero.
+
+    @PUSHI Exponent
+    @IF_LT_A 127
+       @POPNULL
+       @JMP FPTOINT_CORE_EXIT
+    @ENDIF
+
+    # Values >= 2^32 cannot be represented.
+
+    @IF_GT_A 158
+       @POPNULL
+       @MA2V FP_OVERFLOW ReturnCode
+       @JMP FPTOINT_CORE_EXIT
+    @ENDIF
+    @POPNULL
+
+    # Calculate shift relative to bit 23
+    # of the significand.
+
+    @PUSHI Exponent
+    @SUB 150
+
+    @IF_GE_A 0
+       @POPI Limit
+       @Call32(VV16) SHL32 Mantissa Limit
+       @POP32I(V) Magnitude
+    @ELSE
+       @COMP2
+       @POPI Limit
+       @Call32(VV16) SHR32 Mantissa Limit
+       @POP32I(V) Magnitude
+    @ENDIF
+
+:FPTOINT_CORE_EXIT
+    @PUSH32I(V) Magnitude
+    @PUSHI Sign
+    @PUSHI ReturnCode
+
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
+# =================================
+# FPTOI32(float Value):(int Result, int Status)
+# =================================
+@FUNCTION FPTOI32
+:FPTOI32
+@PUSHRETURN
+@Locals
+    @Local32 Value
+    @Local Status
+    @Local Sign
+
+    @POP32I(V) Value
+
+    @Call32(V) FPTOINT_CORE Value
+    @POPI4 Status Sign Value+2 Value
+
+    @IF_EQ_AV 0 Status
+       @IF_EQ_AV 1 Sign
+          @Call32(VA) CMP32U Value $$$0x80000000
+          @IF32_UGT
+             @MA2V FP_OVERFLOW Status
+          @ELSE
+             @Call32(V) COMP232 Value
+             @POP32I(V) Value
+          @ENDIF
+       @ELSE
+          @Call32(VA) CMP32U Value $$$0x7fffffff
+          @IF32_UGT
+             @MA2V FP_OVERFLOW Status
+          @ENDIF
+       @ENDIF
+    @ENDIF
+    @IF_NEQ_AV 0 Status
+       @M32A2V $$$0 Value
+    @ENDIF
+    @PUSH32I(V) Value
+    @PUSHI Status
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
+# =================================
+# FPTOI32U(float Value):(int Result, int Status)
+# =================================
+@FUNCTION FPTOI32U
+:FPTOI32U
+@PUSHRETURN
+@Locals
+    @Local32 Value
+    @Local Status
+    @Local Sign
+
+    @POP32I(V) Value
+
+    @Call32(V) FPTOINT_CORE Value
+    @POPI4 Status Sign Value+2 Value
+
+    @IF_EQ_AV 0 Status
+       @IF_NEQ_AV 0 Sign
+          @Call32(VA) CMP32U Value $$$0
+          @IF32_NEQ         
+             @MA2V FP_OVERFLOW Status
+          @ENDIF
+       @ENDIF
+    @ENDIF
+    @IF_NEQ_AV 0 Status
+       @M32A2V $$$0 Value    
+    @ENDIF
+    @PUSH32I(V) Value
+    @PUSHI Status
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
+# ============================
+# FP_ABS(Value):|Value|
+# ============================
+@FUNCTION FP_ABS
+:FP_ABS
+@PUSHRETURN
+@Locals
+   @Local32 Value
+
+   @POP32I(V) Value
+
+   @PUSHI Value+2
+   @AND 0x7fff
+   @POPI Value+2
+
+   @PUSH32I(V) Value
+
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+# ============================
+# FP_NEG(Value):(-Value)
+# ============================
+@FUNCTION FP_NEG
+:FP_NEG
+@PUSHRETURN
+@Locals
+   @Local32 Value
+
+   @POP32I(V) Value
+
+   @PUSHI Value+2
+   @XOR 0x8000
+   @POPI Value+2
+
+   @PUSH32I(V) Value
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
+# ============================
+# FP_SGN(Value):(16 bit 1 | 0 | -1 )
+# ============================
+@FUNCTION FP_SGN
+:FP_SGN
+@PUSHRETURN
+@Locals
+   @Local32 Value
+
+   @POP32I(V) Value
+
+   @PUSHI Value+2
+   @AND 0x7fff
+   @ORI Value
+   
+   @IF_ZERO
+      @POPNULL
+      @PUSH 0
+   @ELSE
+      @POPNULL
+      @PUSHI Value+2
+      @AND 0x8000
+      @IF_NOTZERO
+         @POPNULL
+         @PUSH -1
+      @ELSE
+         @POPNULL
+         @PUSH 1
+      @ENDIF
+   @ENDIF
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
+# =============================
+# FP_TRUNC(Value):Value
+#
+# Truncates toward zero.
+# Preserves signed zero, infinity and NaN.
+# =============================
+@FUNCTION FP_TRUNC
+:FP_TRUNC
+@PUSHRETURN
+@Locals
+    @Local32 Value
+    @Local32 Mantissa
+    @Local Sign
+    @Local Exp
+    @Local Count
+
+    @POP32I(V) Value
+
+    @Call32(V) FP32_UNPACK Value
+    @POPI4 Mantissa+2 Mantissa Exp Sign
+
+    # Absolute value less than 1.0.
+    # Preserve sign but clear all other bits.
+
+    @PUSHI Exp
+    @IF_LT_A 127
+       @POPNULL
+
+       @MA2V 0 Value
+       @PUSHI Value+2
+       @AND 0x8000
+       @POPI Value+2
+
+       @JMP FP_TRUNC_EXIT
+    @ENDIF
+
+    # Already integral, Infinity or NaN.
+    # Return original value unchanged.
+
+    @IF_GE_A 150
+       @POPNULL
+       @JMP FP_TRUNC_EXIT
+    @ENDIF
+    @POPNULL
+
+    # Number of fractional bits to remove.
+
+    @PUSH 150
+    @SUBI Exp
+    @POPI Count
+
+    # Shift right to discard fractional bits.
+
+    @Call32(VV16) SHR32 Mantissa Count
+    @PUSHI Count
+    # Shift left to restore alignment.
+    @CALL SHL32
+
+    @POP32I(V) Mantissa
+
+    # Reconstruct floating-point value.
+
+    @Call(VVVV) FP32_PACK Sign Exp Mantissa Mantissa+2
+    @POP32I(V) Value
+
+:FP_TRUNC_EXIT
+    @PUSH32I(V) Value
+
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+# ===============================
+# FP_FLOOR(Value):Value
+# Rounds towards negative infinity.
+# ===============================
+@FUNCTION FP_FLOOR
+:FP_FLOOR
+@PUSHRETURN
+@Locals
+    @Local32 Value
+    @Local32 Result
+
+    @POP32I(V) Value
+
+    @Call32(V) FP_TRUNC Value
+    @POP32I(V) Result
+
+    @PUSHI Result+2
+    @AND 0x8000
+    @IF_NOTZERO
+       @POPNULL
+
+       @Call32(VV) CMP32U Value Result
+       @IF32_NEQ
+          @Call32(VV) FP_SUB Result FP32_CONST_1
+          @POP32I(V) Result
+       @ENDIF
+    @ELSE
+       @POPNULL
+    @ENDIF
+
+    @PUSH32I(V) Result
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
+# ====================================
+# FP_POLY(Float32 Value, Ptr CoeffArray, Count):Float32 Result
+#
+# Polynomial general purpose function.
+# P(X) = a0 + a1*X + a2*X^2 + ... + aN*X^N
+#
+# CoeffArray is ordered from a0 to aN.
+# Count is the number of coefficients.
+# Count=0 returns floating point zero.
+#
+# Uses Horner's method.
+# ====================================
+
+M DEC4I @PUSHI %1 @SUB 4 @POPI %1
+
+@FUNCTION FP_POLY
+:FP_POLY
+@PUSHRETURN
+@Locals
+   @Local32 XVal
+   @Local32 Result
+   @Local CoeffArray
+   @Local Count
+   @Local CoeffPtr
+   @Local Index
+
+   @POPI4 Count CoeffArray XVal+2 XVal
+
+   # Handle empty polynomial.
+
+   @IF_EQ_AV 0 Count
+      @MA2V 0 Result
+      @MA2V 0 Result+2
+      @JMP FP_POLY_EXIT
+   @ENDIF
+
+   # Address of highest degree coefficient.
+   # CoeffPtr = CoeffArray + (Count-1)*4
+
+   @PUSHI Count
+   @SUB 1
+   @SHLN 2
+   @ADDI CoeffArray
+   @POPI CoeffPtr
+
+   # Initialize Result with highest coefficient.
+
+   @PUSHI CoeffPtr
+   @PUSH4S
+   @POP32I(V) Result
+   # Constant polynomial requires no arithmetic.
+
+   @IF_EQ_AV 1 Count
+      @JMP FP_POLY_EXIT
+   @ENDIF
+
+   # Process remaining coefficients.
+
+   @PUSHI Count
+   @SUB 1
+
+   @ForIA2S Index 0
+       @DEC4I CoeffPtr
+
+       @Call32(VV) FP_MUL Result XVal
+       
+       @PUSHI CoeffPtr       
+       @PUSH4S
+       @CALL FP_ADD
+       @POP32I(V) Result
+
+   @Next Index
+
+:FP_POLY_EXIT
+   @PUSH32I(V) Result
+
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
+# ====================================
+# FP_SCALE2(Float32 Value, Int16 Power):Float32 Result
+#
+# Result = Value * 2^Power
+#
+# Power is a signed 16-bit integer.
+#
+# Preserves signed zero, infinity and NaN.
+# Overflow returns signed infinity.
+# Underflow returns subnormal or signed zero.
+# Rounding is nearest, ties to even.
+# ====================================
+
+@FUNCTION FP_SCALE2
+:FP_SCALE2
+@PUSHRETURN
+@Locals
+    @Local32 Value
+    @Local32 Mantissa
+    @Local Power
+    @Local Sign
+    @Local Exp
+    @Local NewExp
+
+    @POPI Power
+    @POP32I(V) Value
+
+    # Scaling by zero powers requires no work.
+
+    @IF_EQ_AV 0 Power
+        @JMP FP_SCALE2_EXIT
+    @ENDIF
+
+    # Extract the biased exponent.
+
+    @PUSHI Value+2
+    @AND 0x7f80
+    @SHRN 7
+    @POPI Exp
+
+    # Infinity and NaN remain unchanged.
+
+    @IF_EQ_AV 255 Exp
+        @JMP FP_SCALE2_EXIT
+    @ENDIF
+
+    # Preserve positive and negative zero.
+
+    @PUSHI Value+2
+    @AND 0x7fff
+    @ORI Value
+    @IF_ZERO
+        @POPNULL
+        @JMP FP_SCALE2_EXIT
+    @ENDIF
+    @POPNULL
+
+    # Bound Power before exponent arithmetic.
+    # Prevent signed 16-bit exponent overflow.
+    #
+    # Any nonzero finite value scaled by 2^277
+    # or greater must overflow.
+    #
+    # Any finite value scaled by 2^-278
+    # or smaller must round to zero.
+
+    @PUSHI Power
+    @IF_GE_A 277
+        @POPNULL
+        @JMP FP_SCALE2_INFINITY
+    @ENDIF
+    @IF_LE_A -278
+        @POPNULL
+        @MA2V 0 Value
+        @PUSHI Value+2
+        @AND 0x8000
+        @POPI Value+2
+        @JMP FP_SCALE2_EXIT
+    @ENDIF
+    @POPNULL
+
+    # Subnormal input requires normalization.
+
+    @IF_EQ_AV 0 Exp
+        @JMP FP_SCALE2_GENERAL
+    @ENDIF
+
+    # Calculate the new biased exponent.
+
+    @PUSHI Exp
+    @ADDI Power
+    @POPI NewExp
+
+    # Check for overflow.
+
+    @PUSHI NewExp
+    @IF_GE_A 255
+        @POPNULL
+        @JMP FP_SCALE2_INFINITY
+    @ENDIF
+
+    # Subnormal output requires normalization.
+
+    @IF_LE_A 0
+        @POPNULL
+        @JMP FP_SCALE2_GENERAL
+    @ENDIF
+    @POPNULL
+
+    # ====================================
+    # Fast path: Normal to normal.
+    #
+    # Preserve sign and fraction.
+    # Replace only the exponent field.
+    # ====================================
+
+    @PUSHI Value+2
+    @AND 0x807f
+
+    @PUSHI NewExp
+    @SHLN 7
+    @ORS
+
+    @POPI Value+2
+
+    @JMP FP_SCALE2_EXIT
+
+    # ====================================
+    # General path.
+    #
+    # Use existing unpack, normalize and pack
+    # functions to handle subnormal values.
+    # ====================================
+
+:FP_SCALE2_GENERAL
+
+    @Call32(V) FP32_UNPACK Value
+    @POPI4 Mantissa+2 Mantissa Exp Sign
+
+    # Convert biased exponent to unbiased.
+    #
+    # Subnormal values use an effective
+    # exponent of -126, not -127.
+
+    @IF_EQ_AV 0 Exp
+        @MA2V -126 Exp
+    @ELSE
+        @PUSHI Exp
+        @SUB 127
+        @POPI Exp
+    @ENDIF
+
+    # Apply requested scaling.
+
+    @PUSHI Exp
+    @ADDI Power
+    @POPI Exp
+
+    # Extend mantissa to include GRS bits.
+    # FP32_NORMALIZE expects the normal
+    # leading bit at bit position 26.
+
+    @Call32(VA16) SHL32 Mantissa 3
+    @POP32I(V) Mantissa
+
+    # Normalize and round.
+
+    @PUSHI4 Sign Exp Mantissa Mantissa+2
+    @CALL FP32_NORMALIZE
+    @CALL FP32_PACK
+    @POP32I(V) Value
+
+    @JMP FP_SCALE2_EXIT
+
+    # ====================================
+    # Signed infinity.
+    # ====================================
+
+:FP_SCALE2_INFINITY
+
+    @MA2V 0 Value
+    @PUSHI Value+2
+    @AND 0x8000
+    @OR 0x7f80
+    @POPI Value+2
+
+    @JMP FP_SCALE2_EXIT
+
+    # ====================================
+    # Signed zero.
+    # ====================================
+
+:FP_SCALE2_EXIT
+
+    @PUSH32I(V) Value
+
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
+      
+ # =================================
+# FP_SQRT(Float32 Value):Float32
+#
+# Binary digit-by-digit square root.
+# Generates 24 significand bits
+# plus guard, round and sticky bits.
+# =================================
+
+@FUNCTION FP_SQRT
+:FP_SQRT
+@PUSHRETURN
+@Locals
+   @Local32 Value
+   @Local Sign
+   @Local Exponent
+   @Local32 Mantissa
+   @Local32 Root
+   @Local32 Remainder
+   @Local32 Trial
+   @Local Index
+
+   @POP32I(V) Value
+
+   @Call32(V) FP32_UNPACK Value
+   @POPI4 Mantissa+2 Mantissa Exponent Sign
+
+   # ---------------------------------
+   # Infinity and NaN
+   # ---------------------------------
+
+   @IF_EQ_AV 255 Exponent
+
+      # Nonzero fraction indicates NaN.
+      # Preserve original NaN payload.
+
+      @PUSHI Mantissa+2
+      @AND 0x007f
+      @ORI Mantissa
+      @IF_NOTZERO
+         @POPNULL
+         @PUSH32I(V) Value
+         @JMP FP_SQRT_EXIT
+      @ENDIF
+      @POPNULL
+
+      # Negative infinity is invalid.
+
+      @IF_NEQ_AV 0 Sign
+         @M32V2V FP32_CONST_NAN Value
+      @ENDIF
+
+      @PUSH32I(V) Value
+      @JMP FP_SQRT_EXIT
+   @ENDIF
+
+   # ---------------------------------
+   # Preserve signed zero.
+   # ---------------------------------
+
+   @PUSHI Value+2
+   @AND 0x7fff
+   @ORI Value
+   @IF_ZERO
+      @POPNULL
+      @PUSH32I(V) Value
+      @JMP FP_SQRT_EXIT
+   @ENDIF
+   @POPNULL
+
+   # ---------------------------------
+   # Negative finite input.
+   # ---------------------------------
+
+   @IF_NEQ_AV 0 Sign
+      @M32V2V FP32_CONST_NAN Value
+      @PUSH32I(V) Value
+      @JMP FP_SQRT_EXIT
+   @ENDIF
+
+   # ---------------------------------
+   # Convert to unbiased exponent.
+   # Normalize subnormal input.
+   # ---------------------------------
+
+   @IF_EQ_AV 0 Exponent
+      @MA2V -126 Exponent
+
+      @WHEN
+         @PUSHI Mantissa+2
+         @AND 0x0080
+      @DO_ZERO
+         @POPNULL
+
+         @Call32(V) SHL32_1 Mantissa
+         @POP32I(V) Mantissa
+         @DECI Exponent
+
+      @ENDWHEN
+      @POPNULL
+   @ELSE
+      @PUSHI Exponent
+      @SUB 127
+      @POPI Exponent
+   @ENDIF
+
+   # ---------------------------------
+   # Make exponent even.
+   # ---------------------------------
+
+   @PUSHI Exponent
+   @AND 1
+   @IF_NOTZERO
+      @POPNULL
+
+      @Call32(V) SHL32_1 Mantissa
+      @POP32I(V) Mantissa
+      @DECI Exponent
+
+   @ELSE
+      @POPNULL
+   @ENDIF
+
+   # ---------------------------------
+   # Divide signed exponent by two.
+   # Explicitly preserve sign bit.
+   # ---------------------------------
+
+   @PUSHI Exponent
+   @AND 0x8000
+
+   @PUSHI Exponent
+   @SHR
+   @ORS
+
+   @POPI Exponent
+
+   # ---------------------------------
+   # Align mantissa bit stream.
+   # ---------------------------------
+
+   @Call32(VA16) SHL32 Mantissa 7
+   @POP32I(V) Mantissa
+
+   @M32A2V $$$0 Root
+   @M32A2V $$$0 Remainder
+
+   # ---------------------------------
+   # Generate 27 root bits.
+   # ---------------------------------
+
+   @ForIA2B Index 0 27
+
+      # Remainder <<= 2
+
+      @Call32(VA16) SHL32 Remainder 2
+      @POP32I(V) Remainder
+
+      # Transfer next two mantissa bits.
+
+      @PUSHI Mantissa+2
+      @AND 0x8000
+      @IF_NOTZERO
+         @PUSHI Remainder
+         @OR 2
+         @POPI Remainder
+      @ENDIF
+      @POPNULL
+
+      @PUSHI Mantissa+2
+      @AND 0x4000
+      @IF_NOTZERO
+         @PUSHI Remainder
+         @OR 1
+         @POPI Remainder
+      @ENDIF
+      @POPNULL
+
+      @Call32(VA16) SHL32 Mantissa 2
+      @POP32I(V) Mantissa
+
+      # Root <<= 1
+
+      @Call32(V) SHL32_1 Root
+      @POP32I(V) Root
+
+      # Trial = (Root << 1) + 1
+
+      @Call32(V) SHL32_1 Root
+      @POP32I(V) Trial
+      @INCI Trial
+
+      # Generate next root bit.
+
+      @Call32(VV) CMP32U Remainder Trial
+      @IF32_UGE
+         @Call32(VV) SUB32U Remainder Trial
+         @POP32I(V) Remainder
+         @INCI Root
+      @ENDIF
+
+   @Next Index
+
+   # ---------------------------------
+   # Generate final sticky bit.
+   # ---------------------------------
+
+   @PUSHI Remainder+2
+   @ORI Remainder
+   @IF_NOTZERO
+      @PUSHI Root
+      @OR 1
+      @POPI Root
+   @ENDIF
+   @POPNULL
+
+   # ---------------------------------
+   # Round and pack final result.
+   # ---------------------------------
+
+   @Call(AVVV) FP32_NORMALIZE 0 Exponent Root Root+2
+   @CALL FP32_PACK
+
+:FP_SQRT_EXIT
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+   
+   
+
+  
 ENDBLOCK

@@ -76,6 +76,10 @@ G __SS_ROOT_FAR_SP G __SS_ROOT_FAR_ES
 ::Var18 0
 ::Var19 0
 ::Var20 0
+# MacTmp variables are ment only for VERY short lived use, it is non-reentrent so be
+# carefull even calling other macross but can save a few words and JMP's for life of single macro.
+::MacTmp1 0
+::MacTmp2 0 
 ENDBLOCK
 ! CPU24
 :Var1
@@ -107,6 +111,10 @@ ENDBLOCK
 :Var18 0
 :Var19 0
 :Var20 0
+# MacTmp variables are ment only for VERY short lived use, it is non-reentrent so be
+# carefull even calling other macross but can save a few words and JMP's for life of single macro.
+:MacTmp1 0
+:MacTmp2 0 
 ENDBLOCK
 G NOP G PUSH G PUSHS G PUSHI G PUSHII G POPI G POPII G POPB G CMPI G CMPII G JMPZ
 G JMPN G JMPC G JMPO G JMP G JMPI G ADD G SUB G AND G OR G INV G ADDI G SUBI

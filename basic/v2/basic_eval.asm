@@ -9,18 +9,40 @@ M Call_ApplyOpt \
    @POPI %9 @POPI %8 @POPI %7
 # Macro String Cleanup Helper @FreeIfString ( Type, Address )
 M FreeIfString @IF_EQ_AV STRING_TYPE %1 \
-    @Call(VV) HeapDeleteObjecct RunTimeHeap %2
-#    
+    @Call(VV) HeapDeleteObject RunTimeHeap %2
+# Macro to set BPCChanged whenever BPC being modified
+M BasicBranchV @MV2V %1 BPC @MA2V 1 BPCChanged
+M BasicBranchS @POPI BPC @MA2V 1 BPCChanged
+M ValidateLineTarget \
+   @IF_EQ_AV STRING_TYPE %1 \
+      @Call(VV) HeapDeleteObject RunTimeHeap %2 @POPNULL \
+      @Call(AA) BasicRaiseError ERR_TYPE_MISMATCH 0 \
+   @ENDIF \
+   @IF_NEQ_AV INT_TYPE %1 \
+      @IF_NEQ_AV LONG_TYPE %1 \
+         @Call(AA) BasicRaiseError ERR_TYPE_MISMATCH 0 \
+      @ENDIF \
+   @ENDIF \
+   @IF_EQ_AV LONG_TYPE %1 \
+      @IF_NEQ_AV 0 %3 @Call(AA) BasicRaiseError ERR_OUT_RANGE 0 @ENDIF \
+   @ELSE \
+      @PUSHI %2 @AND 0x8000 @IF_NOTZERO @Call(AA) BasicRaiseError ERR_OUT_RANGE 0 @ENDIF @POPNULL \
+   @ENDIF \
+   @IF_EQ_AV 0 %2 @Call(AA) BasicRaiseError ERR_OUT_RANGE 0 @ENDIF
 #-----------------------------
 # Basic Run Loop.
-#-----------------------------
+@FUNCTION BasicRun
 :BasicRun
 @PUSHRETURN
 @Locals
    @Local Ptr
    
    @CALL RunTimeInit
-   @MV2V LineTableBase BPC
+   @IF_EQ_AV 0 ProgramLineCount
+      @MA2V 0 BPC
+   @ELSE
+      @BasicBranchV LineTableBase
+   @ENDIF
    @MA2V 0 BreakFlag        # Reset Break Flag of start of all RUNs
    
    @WHILE_NEQ_AV 0 BPC
@@ -28,14 +50,37 @@ M FreeIfString @IF_EQ_AV STRING_TYPE %1 \
        @PUSH 1
        @IF_NOTZERO
          @POPNULL       
+       @CALL BasicCheckBPC
+       @IF_ZERO
+          @POPNULL
+          @Call(AA) BasicRaiseError ERR_INTERNAL_FAULT 0
+       @ELSE
+          @POPNULL
+       @ENDIF
          @MV2V BPC LRL
+         @MA2V 0 BPCChanged
 
+         @IF_NEQ_AV 0 Debug_Mode
+            @PRT "EXEC LN="
+            @PUSHII BPC @PRTTOP @POPNULL
+            @PRT " BPC=" @PRTHEXI BPC
+            @PRT " TOK=" @PUSHI BPC @ADD 2 @PUSHS @PUSHS @AND 0xff @PRTTOP @POPNULL
+            @PRT " CHG=" @PRTHEXI BPCChanged
+            @PRT " LOGIC=" @PRTHEXI LogicStackBase
+            @PRT "/" @PRTHEXI LogicStackTop
+            @PRT " SS=" @PRTHEXI __SS_SP
+            @PRT " CS=" @SGET SegCS @PRTHEXTOP @POPNULL
+            @PRT " DS=" @SGET SegDS @PRTHEXTOP @POPNULL
+            @PRT " ES=" @SGET SegES @PRTHEXTOP @POPNULL
+            @PRTNL
+            @StackDump
+         @ENDIF
+         
          @Call(V) ExecuteLine BPC
          @IF_NEQ_AV RET_OK RET_CODE
            @MA2V 0 BPC
          @ELSE
-           # GOTO's and GOSUBS will modify BPC so don't do NextLine if its been changed already.
-           @IF_EQ_VV LRL BPC
+           @IF_EQ_AV 0 BPCChanged
               @Call(V) NextLine BPC
               @POPI BPC
            @ENDIF
@@ -46,49 +91,118 @@ M FreeIfString @IF_EQ_AV STRING_TYPE %1 \
          @MA2V 0 BPC         
        @ENDIF         
    @ENDWHILE
-   
+   @MA2V 0 RUN_ACTIVE
+
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
+
+#----------------------------------
+# BasicCheckBPC(): Bool
+# Validate BPC before ExecuteLine dereferences its line-table entry.
+#----------------------------------
+@FUNCTION BasicCheckBPC
+:BasicCheckBPC
+@PUSHRETURN
+@Locals
+
+   @IF_EQ_AV 0 BPC
+      @PUSH 1
+   @ELSE
+      # Reject counts whose byte-size multiplication or end-address addition
+      # could wrap the 16-bit line-table address range.
+      @PUSHI ProgramLineCount
+      @IF_UGT_A 0x3fff
+         @POPNULL
+         @PUSH 0
+      @ELSE
+         @POPNULL
+         @PUSHI ProgramLineCount
+         @SHL2
+         @ADDI LineTableBase
+         @POPI EndPtr
+         @PUSHI EndPtr
+         @IF_ULT_V LineTableBase
+            @POPNULL
+            @PUSH 0
+         @ELSE
+            @POPNULL
+            @PUSHI BPC
+            @IF_ULT_V LineTableBase
+               @POPNULL
+               @PUSH 0
+            @ELSE
+               @POPNULL
+               @PUSHI BPC
+               @IF_UGE_V EndPtr
+                  @POPNULL
+                  @PUSH 0
+               @ELSE
+                  @POPNULL
+                  @PUSHI BPC
+                  @SUBI LineTableBase
+                  @AND 3
+                  @IF_ZERO
+                     @POPNULL
+                     @PUSH 1
+                  @ELSE
+                     @POPNULL
+                     @PUSH 0
+                  @ENDIF
+               @ENDIF
+            @ENDIF
+         @ENDIF
+      @ENDIF
+   @ENDIF
+
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
 
 #----------------------------------
 # NextLine(LinePtr):NewLine
 #----------------------------------
+@FUNCTION NextLine
 :NextLine
 @PUSHRETURN
 @Locals
     @Local LinePtr
     @Local EndPtr
-    
+
     @POPI LinePtr
-    
+
     @IF_EQ_AV RET_OK RET_CODE
-        @PUSHI LinePtr @ADD 4
-        @POPI BPC
+        @PUSHI LinePtr
+        @ADD 4
+        @POPI LinePtr
+
         @PUSHI ProgramLineCount
         @SHL2
         @ADDI LineTableBase
         @POPI EndPtr
-        @PUSHI BPC
+
+        @PUSHI LinePtr
         @IF_UGE_V EndPtr
             @POPNULL
             @PUSH 0
         @ELSE
             @POPNULL
-            @PUSHI BPC
+            @PUSHI LinePtr
         @ENDIF
     @ELSE
         @PUSH 0
     @ENDIF
 
-    
 @EndLocals
 @POPRETURN
 @RET
-
+@ENDFUNCTION
 #-------------------------------
 # ExecuteLine(LineTable Ptr)
 #-------------------------------
+@FUNCTION ExecuteLine
 :ExecuteLine
 @PUSHRETURN
 @Locals
@@ -96,10 +210,15 @@ M FreeIfString @IF_EQ_AV STRING_TYPE %1 \
     @Local NewLineNum
     @Local NewBPC
     @Local NoVal
+    @Local EvalHigh
+    @Local EvalType
     @Local CondLow
     @Local CondHigh
     @Local ReturnBPC
     @Local FramePtr
+    @Local BlockLine
+    @Local MarkerCode
+    @Local LoopLine
     
     @ADD 2               # Tokenized Line starts at address at 2nd word
     @PUSHS
@@ -167,21 +286,23 @@ M FreeIfString @IF_EQ_AV STRING_TYPE %1 \
              @POPNULL
              @INCI Ptr
              @Call(V) BasicEval Ptr
-             @POPI4 Ptr NoVal NewLineNum NoVal
+             @POPI4 Ptr EvalHigh NewLineNum EvalType
+             @ValidateLineTarget EvalType NewLineNum EvalHigh
              @Call(V) FindLine NewLineNum
              @POPI NewBPC
              @IF_EQ_AV 0 NewBPC
                 @PRT "Undefined Line Number: " @PRTI NewLineNum @PRTNL
                 @Call(AA) BasicRaiseError ERR_UNDEF_LINE 0
              @ELSE
-                @MV2V NewBPC BPC
+                @BasicBranchV NewBPC
              @ENDIF
              @CBREAK
           @CASE GOSUB_CODE
              @POPNULL
              @INCI Ptr
              @Call(V) BasicEval Ptr
-             @POPI4 Ptr NoVal NewLineNum NoVal
+             @POPI4 Ptr EvalHigh NewLineNum EvalType
+             @ValidateLineTarget EvalType NewLineNum EvalHigh
              @Call(V) FindLine NewLineNum
              @POPI NewBPC
              @IF_EQ_AV 0 NewBPC
@@ -194,21 +315,22 @@ M FreeIfString @IF_EQ_AV STRING_TYPE %1 \
                 @POPI FramePtr
                 @IF_NEQ_AV 0 FramePtr
                    @FILL_AT_V FramePtr LOGIC_FRAME_OFF_RESUME_BPC ReturnBPC
-                   @MV2V NewBPC BPC
+                   @BasicBranchV NewBPC
                 @ENDIF
              @ENDIF
              @CBREAK
           @CASE RETURN_CODE
              @POPNULL
              @INCI Ptr
-             @Call(A) LogicStackPopType LOGIC_FRAME_GOSUB
+             # RETURN discards unfinished frames in this subroutine, but
+             # leaves the caller's frames below the GOSUB frame untouched.
+             @CALL LogicStackReturnGosub
+             @POPI ResumeBPC
              @POPI FramePtr
              @IF_EQ_AV 0 FramePtr
                 @Call(AA) BasicRaiseError ERR_BAD_RETURN 0
              @ELSE
-                @GET_FROM FramePtr LOGIC_FRAME_OFF_RESUME_BPC
-                @POPI ReturnBPC
-                @MV2V ReturnBPC BPC
+                @BasicBranchV ResumeBPC
              @ENDIF
              @CBREAK
           @CASE FOR_CODE
@@ -222,6 +344,108 @@ M FreeIfString @IF_EQ_AV STRING_TYPE %1 \
              @INCI Ptr
              @Call(V) HandleNEXT Ptr
              @POPI Ptr
+             @CBREAK
+          @CASE WHILE_CODE
+             @POPNULL
+             @MV2V BPC LoopLine
+             @INCI Ptr
+             @Call(V) BasicEval Ptr
+             @POPI4 Ptr CondHigh CondLow NoVal
+             @PUSHI CondHigh @PUSHI CondLow @ORS
+             @IF_ZERO
+                @POPNULL
+                @CALL LogicStackTopFrame
+                @POPI FramePtr
+                @IF_NEQ_AV 0 FramePtr
+                   @GET_FROM FramePtr LOGIC_FRAME_OFF_TYPE
+                   @IF_EQ_A LOGIC_FRAME_WHILE
+                      @POPNULL
+                      @GET_FROM FramePtr LOGIC_FRAME_OFF_RESUME_BPC
+                      @POPI ReturnBPC
+                      @IF_EQ_VV LoopLine ReturnBPC
+                         @Call(A) LogicStackPopType LOGIC_FRAME_WHILE
+                         @POPI FramePtr
+                      @ENDIF
+                   @ELSE
+                      @POPNULL
+                   @ENDIF
+                @ENDIF
+                @Call(VAAA) FindBlockMarker LoopLine WHILE_CODE WEND_CODE 0
+                @POPI MarkerCode
+                @POPI BlockLine
+                @IF_EQ_AV 0 BlockLine
+                   @Call(AA) BasicRaiseError ERR_SYNTAX 0
+                @ELSE
+                   # No WHILE frame is active for an initially false loop.
+                   # Resume after WEND so it cannot pop an outer frame.
+                   @Call(V) NextLine BlockLine
+                   @BasicBranchS
+                @ENDIF
+             @ELSE
+                @POPNULL
+                @CALL LogicStackTopFrame
+                @POPI FramePtr
+                @IF_NEQ_AV 0 FramePtr
+                   @GET_FROM FramePtr LOGIC_FRAME_OFF_TYPE
+                   @IF_EQ_A LOGIC_FRAME_WHILE
+                      @POPNULL
+                      @GET_FROM FramePtr LOGIC_FRAME_OFF_RESUME_BPC
+                      @POPI ReturnBPC
+                      @IF_NEQ_VV LoopLine ReturnBPC
+                         @Call(A) LogicStackPush LOGIC_FRAME_WHILE
+                         @POPI FramePtr
+                         @IF_NEQ_AV 0 FramePtr
+                            @FILL_AT_V FramePtr LOGIC_FRAME_OFF_RESUME_BPC LoopLine
+                         @ENDIF
+                      @ENDIF
+                   @ELSE
+                      @POPNULL
+                      @Call(A) LogicStackPush LOGIC_FRAME_WHILE
+                      @POPI FramePtr
+                      @IF_NEQ_AV 0 FramePtr
+                         @FILL_AT_V FramePtr LOGIC_FRAME_OFF_RESUME_BPC LoopLine
+                      @ENDIF
+                   @ENDIF
+                @ELSE
+                   @Call(A) LogicStackPush LOGIC_FRAME_WHILE
+                   @POPI FramePtr
+                   @IF_NEQ_AV 0 FramePtr
+                      @FILL_AT_V FramePtr LOGIC_FRAME_OFF_RESUME_BPC LoopLine
+                   @ENDIF
+                @ENDIF
+             @ENDIF
+             @CBREAK
+          @CASE WEND_CODE
+             @POPNULL
+             @CALL LogicStackTopFrame
+             @POPI FramePtr
+             @IF_EQ_AV 0 FramePtr
+                @Call(AA) BasicRaiseError ERR_SYNTAX 0
+             @ELSE
+                @GET_FROM FramePtr LOGIC_FRAME_OFF_TYPE
+                @IF_NEQ_A LOGIC_FRAME_WHILE
+                   @Call(AA) BasicRaiseError ERR_SYNTAX 0
+                @ELSE
+                   @POPNULL
+                   @GET_FROM FramePtr LOGIC_FRAME_OFF_RESUME_BPC
+                   @BasicBranchS
+                @ENDIF
+             @ENDIF
+             @CBREAK
+          @CASE ELSE_CODE
+             @POPNULL
+             @Call(VAAA) FindBlockMarker BPC IF_CODE ENDIF_CODE 0
+             @POPI MarkerCode
+             @POPI BlockLine
+             @IF_EQ_AV 0 BlockLine
+                @Call(AA) BasicRaiseError ERR_SYNTAX 0
+             @ELSE
+                @BasicBranchV BlockLine
+             @ENDIF
+             @CBREAK
+          @CASE ENDIF_CODE
+             @POPNULL
+             @INCI Ptr
              @CBREAK
           @CASE IF_CODE
              @POPNULL
@@ -237,6 +461,33 @@ M FreeIfString @IF_EQ_AV STRING_TYPE %1 \
              @POPNULL
              @INCI Ptr             
 
+             # THEN at end of the numbered line begins a block IF.
+             @PUSHII Ptr @AND 0xff
+             @IF_EQ_A EOL_TOKEN
+                @POPNULL
+                @PUSHI CondHigh
+                @PUSHI CondLow
+                @ORS
+                @IF_ZERO
+                   @POPNULL
+                   @Call(VAAA) FindBlockMarker BPC IF_CODE ENDIF_CODE ELSE_CODE
+                   @POPI MarkerCode
+                   @POPI BlockLine
+                   @IF_EQ_AV 0 BlockLine
+                      @Call(AA) BasicRaiseError ERR_SYNTAX 0
+                   @ELSE
+                      # Continue after the matching ELSE/ENDIF marker.
+                      @Call(V) NextLine BlockLine
+                      @BasicBranchS
+                   @ENDIF
+                @ELSE
+                   @POPNULL
+                @ENDIF
+                @JMP IF_DONE
+             @ELSE
+                @POPNULL
+             @ENDIF
+
              @PUSHI CondHigh
              @PUSHI CondLow
              @ORS
@@ -249,7 +500,8 @@ M FreeIfString @IF_EQ_AV STRING_TYPE %1 \
                 @POPNULL
 
                 @Call(V) BasicEval Ptr
-                @POPI4 Ptr NoVal NewLineNum NoVal
+                @POPI4 Ptr EvalHigh NewLineNum EvalType
+                @ValidateLineTarget EvalType NewLineNum EvalHigh
                 
                 @Call(V) FindLine NewLineNum
                 @POPI NewBPC
@@ -257,11 +509,12 @@ M FreeIfString @IF_EQ_AV STRING_TYPE %1 \
                    @PRT "Undefined Line Number: " @PRTI NewLineNum @PRTNL
                    @Call(AA) BasicRaiseError ERR_UNDEF_LINE 0
                 @ELSE
-                   @MV2V NewBPC BPC
+                   @BasicBranchV NewBPC
                    @Call(V) SkipToEOL Ptr
                    @POPI Ptr
                 @ENDIF
              @ENDIF
+             :IF_DONE
              @CBREAK
           @CDEFAULT
              @POPNULL
@@ -269,7 +522,11 @@ M FreeIfString @IF_EQ_AV STRING_TYPE %1 \
              @CBREAK
           @ENDCASE
           @IF_EQ_AV RET_OK RET_CODE
-             @PUSHII Ptr @AND 0xff
+             @IF_EQ_AV 0 BPCChanged
+                @PUSHII Ptr @AND 0xff
+             @ELSE
+                @PUSH EOL_TOKEN
+             @ENDIF
           @ELSE
              @PUSH EOL_TOKEN
           @ENDIF
@@ -279,9 +536,171 @@ M FreeIfString @IF_EQ_AV STRING_TYPE %1 \
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
+#-----------------------------------------
+# FindBlockMarker(StartLine, OpenCode, CloseCode, AltCode): (LinePtr, Token)
+# Scans subsequent numbered lines. Open/close markers nest; AltCode is
+# returned only at the current nesting level (use 0 when not needed).
+#----------------------------------------
+@FUNCTION FindBlockMarker
+:FindBlockMarker
+@PUSHRETURN
+@Locals
+   @Local StartLine
+   @Local OpenCode
+   @Local CloseCode
+   @Local AltCode
+   @Local LinePtr
+   @Local EndPtr
+   @Local TextPtr
+   @Local Token
+   @Local Depth
+   @Local IsBlock
+   @Local FoundLine
+   @Local FoundToken
+
+   @POPI AltCode
+   @POPI CloseCode
+   @POPI OpenCode
+   @POPI StartLine
+
+   @MA2V 0 Depth
+   @MA2V 0 FoundLine
+   @MA2V 0 FoundToken
+   @PUSHI StartLine @ADD 4 @POPI LinePtr
+   @PUSHI ProgramLineCount @SHL2 @ADDI LineTableBase @POPI EndPtr
+
+   @PUSHI EndPtr
+   @WHILE_UGT_V LinePtr
+      @POPNULL
+      @PUSHI LinePtr @ADD 2 @PUSHS @POPI TextPtr
+      @PUSHII TextPtr @AND 0xff @POPI Token
+
+      @IF_EQ_VV Token OpenCode
+         @IF_EQ_AV IF_CODE OpenCode
+            @Call(V) IsBlockIF LinePtr
+            @IF_NOTZERO
+               @POPNULL
+               @INCI Depth
+            @ELSE
+               @POPNULL
+            @ENDIF
+         @ELSE
+            @INCI Depth
+         @ENDIF
+      @ELSE
+         @IF_EQ_VV Token CloseCode
+            @IF_EQ_AV 0 Depth
+               @MV2V LinePtr FoundLine
+               @MV2V Token FoundToken
+               @JMP FindBlockMarkerExit
+            @ELSE
+               @DECI Depth
+            @ENDIF
+         @ELSE
+            @IF_NEQ_AV 0 AltCode
+               @IF_EQ_VV Token AltCode
+                  @IF_EQ_AV 0 Depth
+                     @MV2V LinePtr FoundLine
+                     @MV2V Token FoundToken
+                     @JMP FindBlockMarkerExit
+                  @ENDIF
+               @ENDIF
+            @ENDIF
+         @ENDIF
+      @ENDIF
+
+      @PUSHI LinePtr @ADD 4 @POPI LinePtr
+      @PUSHI EndPtr
+   @ENDWHILE
+   @POPNULL
+
+:FindBlockMarkerExit
+   @PUSHI FoundLine
+   @PUSHI FoundToken
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
+#-----------------------------------------
+# IsBlockIF(LinePtr): Bool
+# A block IF has THEN as the final token on its line.
+#----------------------------------------
+@FUNCTION IsBlockIF
+:IsBlockIF
+@PUSHRETURN
+@Locals
+   @Local LinePtr
+   @Local TextPtr
+   @Local ScanPtr
+   @Local Token
+   @Local Length
+   @Local IsBlock
+
+   @POPI LinePtr
+   @PUSHI LinePtr @ADD 2 @PUSHS @POPI TextPtr
+   @PUSHI TextPtr @ADD 1 @POPI ScanPtr
+   @MA2V 0 IsBlock
+
+   @PUSH 1
+   @WHILE_NOTZERO
+      @POPNULL
+      @PUSHII ScanPtr @AND 0xff @POPI Token
+      @IF_EQ_AV THEN_CODE Token
+         @INCI ScanPtr
+         @PUSHII ScanPtr @AND 0xff
+         @IF_EQ_A EOL_TOKEN
+            @POPNULL
+            @MA2V 1 IsBlock
+         @ELSE
+            @POPNULL
+         @ENDIF
+         @JMP IsBlockIFExit
+      @ENDIF
+      @IF_EQ_AV EOL_TOKEN Token
+         @JMP IsBlockIFExit
+      @ENDIF
+
+      @INCI ScanPtr
+      @PUSHI Token
+      @IF_EQ_A STRING_TOKEN
+         @POPNULL
+         @JMP IsBlockIFSkipPayload
+      @ENDIF
+      @PUSHI Token
+      @IF_INRANGE_AB INT_TOKEN LONG_TOKEN
+         @POPNULL
+         @JMP IsBlockIFSkipPayload
+      @ENDIF
+      @PUSHI Token
+      @IF_EQ_A VAR_TOKEN
+         @POPNULL
+         @JMP IsBlockIFSkipPayload
+      @ENDIF
+      @POPNULL
+      @JMP IsBlockIFNext
+
+   :IsBlockIFSkipPayload
+      @INCI ScanPtr
+      @PUSHII ScanPtr @AND 0xff @POPI Length
+      @PUSHI ScanPtr @ADD 1 @ADDI Length @POPI ScanPtr
+   :IsBlockIFNext
+      @PUSH 1
+   @ENDWHILE
+   @POPNULL
+
+:IsBlockIFExit
+   @PUSHI IsBlock
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
 #-----------------------------------------
 # LogicStackPush(FrameType):FramePtr | 0
 #----------------------------------------
+@FUNCTION LogicStackPush
 :LogicStackPush
 @PUSHRETURN
 @Locals
@@ -308,9 +727,11 @@ M FreeIfString @IF_EQ_AV STRING_TYPE %1 \
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 #-----------------------------------------
 # LogicStackTopFrame():FramePtr | 0
 #----------------------------------------
+@FUNCTION LogicStackTopFrame
 :LogicStackTopFrame
 @PUSHRETURN
 @Locals
@@ -332,9 +753,11 @@ M FreeIfString @IF_EQ_AV STRING_TYPE %1 \
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 #-----------------------------------------
 # LogicStackPopType(FrameType):FramePtr | 0
 #----------------------------------------
+@FUNCTION LogicStackPopType
 :LogicStackPopType
 @PUSHRETURN
 @Locals
@@ -363,20 +786,51 @@ M FreeIfString @IF_EQ_AV STRING_TYPE %1 \
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 #-----------------------------------------
 # SkipToEOL(Ptr):Ptr
 #----------------------------------------
+@FUNCTION SkipToEOL
 :SkipToEOL
 @PUSHRETURN
 @Locals
     @Local Ptr
+    @Local Token
+    @Local Length
 
     @POPI Ptr
 
     @PUSHII Ptr @AND 0xff
     @WHILE_NEQ_A EOL_TOKEN
         @POPNULL
+        @POPI Token
         @INCI Ptr
+        # STRING, numeric, and variable tokens carry a byte length followed
+        # by payload. EOL_TOKEN may occur inside that payload, so do not scan
+        # payload bytes as tokens.
+        @PUSHI Token
+        @IF_EQ_A STRING_TOKEN
+           @POPNULL
+           @JMP SkipToEOLPayload
+        @ENDIF
+        @PUSHI Token
+        @IF_INRANGE_AB INT_TOKEN LONG_TOKEN
+           @POPNULL
+           @JMP SkipToEOLPayload
+        @ENDIF
+        @PUSHI Token
+        @IF_EQ_A VAR_TOKEN
+           @POPNULL
+           @JMP SkipToEOLPayload
+        @ENDIF
+        @POPNULL
+        @JMP SkipToEOLNext
+
+     :SkipToEOLPayload
+        @PUSHII Ptr @AND 0xff @POPI Length
+        @PUSHI Ptr @ADD 1 @ADDI Length @POPI Ptr
+
+     :SkipToEOLNext
         @PUSHII Ptr @AND 0xff
     @ENDWHILE
     @POPNULL
@@ -386,9 +840,56 @@ M FreeIfString @IF_EQ_AV STRING_TYPE %1 \
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
+#-----------------------------------------
+# LogicStackReturnGosub(): (FramePtr, ResumeBPC) | (0, 0)
+# Find the nearest GOSUB frame and discard it plus frames above it.
+# A zero ResumeBPC is valid; FramePtr is the success indicator.
+#----------------------------------------
+@FUNCTION LogicStackReturnGosub
+:LogicStackReturnGosub
+@PUSHRETURN
+@Locals
+    @Local Index
+    @Local FramePtr
+    @Local FrameType
+    @Local ResumeBPC
+
+    @MV2V LogicStackTop Index
+    @MA2V 0 FramePtr
+    @MA2V 0 ResumeBPC
+
+    @PUSHI Index
+    @WHILE_NOTZERO
+       @POPNULL
+       @DECI Index
+       @INDEXV_PTR LogicStackBase Index LOGIC_FRAME_SIZE
+       @POPI FramePtr
+       @GET_FROM FramePtr LOGIC_FRAME_OFF_TYPE
+       @POPI FrameType
+       @IF_EQ_AV LOGIC_FRAME_GOSUB FrameType
+          @GET_FROM FramePtr LOGIC_FRAME_OFF_RESUME_BPC
+          @POPI ResumeBPC
+          @MV2V Index LogicStackTop
+          @JMP LogicStackReturnGosubFound
+       @ENDIF
+       @PUSHI Index
+    @ENDWHILE
+    @POPNULL
+    @MA2V 0 FramePtr
+
+:LogicStackReturnGosubFound
+    @PUSHI FramePtr
+    @PUSHI ResumeBPC
+
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
 #-----------------------------------------
 # ParseFOR(Ptr):Ptr
 #----------------------------------------
+@FUNCTION ParseFOR
 :ParseFOR
 @PUSHRETURN
 @Locals
@@ -402,8 +903,13 @@ M FreeIfString @IF_EQ_AV STRING_TYPE %1 \
     @Local LimitHigh
     @Local StepLow
     @Local StepHigh
+    @Local StartLow
+    @Local StartHigh
+    @Local LoopActive
     @Local ResumeBPC
     @Local FramePtr
+    @Local MarkerLine
+    @Local MarkerToken
 
     @POPI PtrIn
 
@@ -436,6 +942,8 @@ M FreeIfString @IF_EQ_AV STRING_TYPE %1 \
     @POPI4 PtrIn HighWord LowWord EvalType
     @Call(VVVV) CoerceType VarType EvalType LowWord HighWord
     @POPI3 VarType HighWord LowWord
+    @MV2V LowWord StartLow
+    @MV2V HighWord StartHigh
     @Call(VAVVV) SetVarVal VarPtr 0 LowWord HighWord VarType
     @POPNULL
 
@@ -465,18 +973,61 @@ M FreeIfString @IF_EQ_AV STRING_TYPE %1 \
        @POPNULL
     @ENDIF
 
-    @Call(V) NextLine BPC
-    @POPI ResumeBPC
-    @Call(A) LogicStackPush LOGIC_FRAME_FOR
-    @POPI FramePtr
-    @IF_NEQ_AV 0 FramePtr
-       @FILL_AT_V FramePtr LOGIC_FRAME_OFF_RESUME_BPC ResumeBPC
-       @FILL_AT_V FramePtr LOGIC_FRAME_OFF_VARPTR VarPtr
-       @FILL_AT_V FramePtr LOGIC_FRAME_OFF_VARTYPE VarType
-       @FILL_AT_V FramePtr LOGIC_FRAME_OFF_LIMIT_LOW LimitLow
-       @FILL_AT_V FramePtr LOGIC_FRAME_OFF_LIMIT_HIGH LimitHigh
-       @FILL_AT_V FramePtr LOGIC_FRAME_OFF_STEP_LOW StepLow
-       @FILL_AT_V FramePtr LOGIC_FRAME_OFF_STEP_HIGH StepHigh
+    # A zero step cannot make progress and would otherwise leave RUN looping
+    # forever. Reject it before creating a frame.
+    @PUSHI StepLow
+    @PUSHI StepHigh
+    @ORS
+    @IF_ZERO
+       @Call(AA) BasicRaiseError ERR_OUT_RANGE 0
+    @ENDIF
+    @POPNULL
+
+    # Test the initial value before entering the body. If it is already
+    # beyond the limit in the direction of travel, skip through the matching
+    # NEXT without pushing a FOR frame.
+    @IF_EQ_AV INT_TYPE VarType
+       @Call(VVVV) BasicForStillActive16 StartLow LimitLow StepLow StepHigh
+       @POPI LoopActive
+    @ELSE
+       @PUSHI StartLow
+       @PUSHI StartHigh
+       @PUSHI LimitLow
+       @PUSHI LimitHigh
+       @PUSHI StepLow
+       @PUSHI StepHigh
+       @CALL BasicForStillActive
+       @POPI LoopActive
+    @ENDIF
+
+    @PUSHI LoopActive
+    @IF_NOTZERO
+       @POPNULL
+
+       @Call(V) NextLine BPC
+       @POPI ResumeBPC
+       @Call(A) LogicStackPush LOGIC_FRAME_FOR
+       @POPI FramePtr
+       @IF_NEQ_AV 0 FramePtr
+          @FILL_AT_V FramePtr LOGIC_FRAME_OFF_RESUME_BPC ResumeBPC
+          @FILL_AT_V FramePtr LOGIC_FRAME_OFF_VARPTR VarPtr
+          @FILL_AT_V FramePtr LOGIC_FRAME_OFF_VARTYPE VarType
+          @FILL_AT_V FramePtr LOGIC_FRAME_OFF_LIMIT_LOW LimitLow
+          @FILL_AT_V FramePtr LOGIC_FRAME_OFF_LIMIT_HIGH LimitHigh
+          @FILL_AT_V FramePtr LOGIC_FRAME_OFF_STEP_LOW StepLow
+          @FILL_AT_V FramePtr LOGIC_FRAME_OFF_STEP_HIGH StepHigh
+       @ENDIF
+    @ELSE
+       @POPNULL
+       @Call(VAAA) FindBlockMarker BPC FOR_CODE NEXT_CODE 0
+       @POPI MarkerToken
+       @POPI MarkerLine
+       @IF_EQ_AV 0 MarkerLine
+          @Call(AA) BasicRaiseError ERR_SYNTAX 0
+       @ELSE
+          @Call(V) NextLine MarkerLine
+          @BasicBranchS
+       @ENDIF
     @ENDIF
 
     @PUSHI PtrIn
@@ -484,9 +1035,11 @@ M FreeIfString @IF_EQ_AV STRING_TYPE %1 \
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 #-----------------------------------------
 # HandleNEXT(Ptr):Ptr
 #----------------------------------------
+@FUNCTION HandleNEXT
 :HandleNEXT
 @PUSHRETURN
 @Locals
@@ -570,7 +1123,7 @@ M FreeIfString @IF_EQ_AV STRING_TYPE %1 \
        @IF_NEQ_AV 0 KeepLooping
           @GET_FROM FramePtr LOGIC_FRAME_OFF_RESUME_BPC
           @POPI ResumeBPC
-          @MV2V ResumeBPC BPC
+          @BasicBranchV ResumeBPC
        @ELSE
           @Call(A) LogicStackPopType LOGIC_FRAME_FOR
           @POPNULL
@@ -582,9 +1135,11 @@ M FreeIfString @IF_EQ_AV STRING_TYPE %1 \
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 #-----------------------------------------
 # BasicAdd32(ALow,AHigh,BLow,BHigh):(Low,High)
 #----------------------------------------
+@FUNCTION BasicAdd32
 :BasicAdd32
 @PUSHRETURN
 @Locals
@@ -604,9 +1159,11 @@ M FreeIfString @IF_EQ_AV STRING_TYPE %1 \
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 #-----------------------------------------
 # BasicForStillActive16(ValueLow,LimitLow,StepLow,StepHigh):Bool
 #----------------------------------------
+@FUNCTION BasicForStillActive16
 :BasicForStillActive16
 @PUSHRETURN
 @Locals
@@ -644,9 +1201,11 @@ M FreeIfString @IF_EQ_AV STRING_TYPE %1 \
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 #-----------------------------------------
 # BasicForStillActive(ValueLow,ValueHigh,LimitLow,LimitHigh,StepLow,StepHigh):Bool
 #----------------------------------------
+@FUNCTION BasicForStillActive
 :BasicForStillActive
 @PUSHRETURN
 @Locals
@@ -687,9 +1246,11 @@ M FreeIfString @IF_EQ_AV STRING_TYPE %1 \
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 #-----------------------------------------
 # PrintCommand(Ptr)
 #-----------------------------------------
+@FUNCTION PrintCommand
 :PrintCommand
 @PUSHRETURN
 @Locals
@@ -698,10 +1259,12 @@ M FreeIfString @IF_EQ_AV STRING_TYPE %1 \
     @Local EvalHigh
     @Local EvalType
     @Local NoNewLine
+    @Local EvalStr 32
 
     @ADD 1
     @POPI Ptr
     @MA2V 0 NoNewLine
+
 
     @PUSHII Ptr @AND 0xff
     @WHILE_NEQ_A EOL_TOKEN
@@ -735,6 +1298,12 @@ M FreeIfString @IF_EQ_AV STRING_TYPE %1 \
                 @POPNULL
                 @MA2V 0 NoNewLine
                 @CBREAK
+             @CASE FLOAT_TYPE
+                @Call32(VVA) FP2S EvalLow EvalStr 31
+                @POPNULL
+                @PRTSI EvalStr
+                @MA2V 0 NoNewLine
+                @CBREAK
              @CASE STRING_TYPE
                 @PRTSI EvalLow
                 @Call(VV) HeapDeleteObject RunTimeHeap EvalLow @IF_NOTZERO @Call(AA) BasicRaiseError ERR_MEMORY 0 @ENDIF
@@ -764,11 +1333,13 @@ M FreeIfString @IF_EQ_AV STRING_TYPE %1 \
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
 #----------------------------------------
 # VarTypeCharCheck(Chr)
 # Returns the Type code for Ptr->Character
 #----------------------------------------
+@FUNCTION VarTypeCharCheck
 :VarTypeCharCheck
 @PUSHRETURN
 @Locals
@@ -803,7 +1374,8 @@ M FreeIfString @IF_EQ_AV STRING_TYPE %1 \
     
 @EndLocals
 @POPRETURN
- @RET
+@RET
+@ENDFUNCTION
  
        
     
@@ -811,6 +1383,7 @@ M FreeIfString @IF_EQ_AV STRING_TYPE %1 \
 #----------------------------------------
 # ParseVarName(Ptr):((VarPtr,Updated_Ptr)|(0 0))
 #----------------------------------------
+@FUNCTION ParseVarName
 :ParseVarName
 @PUSHRETURN
 @Locals
@@ -867,6 +1440,7 @@ M FreeIfString @IF_EQ_AV STRING_TYPE %1 \
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 #----------------------------------------
 # PromteType uses too many arguments for @Call(V..) so create
 # special purpose macro.
@@ -885,6 +1459,7 @@ M Call_PromoteType \
 # PromoteType(A_Type, A_Low, A_High, B_Type, B_Low, B_High)
 # Return:(ResultType, A_Low, A_High, B_Low, B_High)
 #----------------------------------------
+@FUNCTION PromoteType
 :PromoteType
 @PUSHRETURN
 @Locals
@@ -907,20 +1482,38 @@ M Call_PromoteType \
        @Call(AA) BasicRaiseError ERR_TYPE_MISMATCH 0
    @ENDIF
    
-   # IF either side is Long Result is Long
+   # A float operand makes the whole arithmetic operation floating point.
    @MV2V A_Type ResultType
-   
-   @IF_NEQ_VV A_Type B_Type
-      @MA2V LONG_TYPE ResultType
+   @IF_EQ_AV FLOAT_TYPE A_Type
+      @MA2V FLOAT_TYPE ResultType
    @ENDIF
-
-   # If Result is long widen INT Operands
-   @IF_EQ_AV LONG_TYPE ResultType
-      @IF_EQ_AV INT_TYPE A_Type
-         @MA2V 0 A_High
+   @IF_EQ_AV FLOAT_TYPE B_Type
+      @MA2V FLOAT_TYPE ResultType
+   @ENDIF
+   @IF_EQ_AV FLOAT_TYPE ResultType
+      @IF_NEQ_AV FLOAT_TYPE A_Type
+         @IF_EQ_AV INT_TYPE A_Type
+            @Call(V) I16TOFP A_Low
+         @ELSE
+            @Call32(V) I32TOFP A_Low
+         @ENDIF
+         @POP32I(V) A_Low
       @ENDIF
-      @IF_EQ_AV INT_TYPE B_Type
-         @MA2V 0 B_High
+      @IF_NEQ_AV FLOAT_TYPE B_Type
+         @IF_EQ_AV INT_TYPE B_Type
+            @Call(V) I16TOFP B_Low
+         @ELSE
+            @Call32(V) I32TOFP B_Low
+         @ENDIF
+         @POP32I(V) B_Low
+      @ENDIF
+   @ELSE
+      @IF_NEQ_VV A_Type B_Type
+         @MA2V LONG_TYPE ResultType
+      @ENDIF
+      @IF_EQ_AV LONG_TYPE ResultType
+         @IF_EQ_AV INT_TYPE A_Type @MA2V 0 A_High @ENDIF
+         @IF_EQ_AV INT_TYPE B_Type @MA2V 0 B_High @ENDIF
       @ENDIF
    @ENDIF
 
@@ -937,12 +1530,14 @@ M Call_PromoteType \
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
 
 #-----------------------------------------
 # CoerceType(TargeType, SourceType, LowWord, HighWord)
 # For Assignment, makes sure Word is comptable with TargetTyp
 #-----------------------------------------
+@FUNCTION CoerceType
 :CoerceType
 @PUSHRETURN
 @Locals
@@ -992,6 +1587,25 @@ M Call_PromoteType \
       @ENDCASE
       @POPNULL
       @CBREAK
+   @CASE FLOAT_TYPE
+      @PUSHI SourceType
+      @SWITCH
+      @CASE FLOAT_TYPE
+         @CBREAK
+      @CASE INT_TYPE
+         @Call(V) I16TOFP LowWord
+         @POP32I(V) LowWord
+         @CBREAK
+      @CASE LONG_TYPE
+         @Call32(V) I32TOFP LowWord
+         @POP32I(V) LowWord
+         @CBREAK
+      @CDEFAULT
+         @Call(AA) BasicRaiseError ERR_TYPE_MISMATCH 0
+         @CBREAK
+      @ENDCASE
+      @POPNULL
+      @CBREAK
    @CASE STRING_TYPE
       @IF_NEQ_AV STRING_TYPE SourceType
          @Call(AA) BasicRaiseError ERR_TYPE_MISMATCH 0
@@ -1007,6 +1621,7 @@ M Call_PromoteType \
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
          
   
 
@@ -1014,6 +1629,7 @@ M Call_PromoteType \
 # InputPrintPromptString(Ptr):(Ptr)
 # Ptr points at STRING_TOKEN. Prints the tokenized string and returns Ptr after it.
 #-----------------------------------------
+@FUNCTION InputPrintPromptString
 :InputPrintPromptString
 @PUSHRETURN
 @Locals
@@ -1050,11 +1666,13 @@ M Call_PromoteType \
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
 # InputNextRawSegment(InPtr):(SegmentPtr, NextPtr, HasMore)
 # Splits InputBuf-style raw text at comma. Leading spaces are skipped. The comma
 # is replaced with NUL so SetVarVal can copy a simple string segment.
 #-----------------------------------------
+@FUNCTION InputNextRawSegment
 :InputNextRawSegment
 @PUSHRETURN
 @Locals
@@ -1105,11 +1723,13 @@ M Call_PromoteType \
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
 # InputSkipTokenSegment(Ptr):(Ptr)
 # Advances token pointer to just after the next comma, or leaves it at EOL.
 # Used when raw string input consumes text outside BasicEval.
 #-----------------------------------------
+@FUNCTION InputSkipTokenSegment
 :InputSkipTokenSegment
 @PUSHRETURN
 @Locals
@@ -1151,6 +1771,7 @@ M Call_PromoteType \
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
 # ParseINPUT(Ptr):(Ptr)
 # Console INPUT support:
@@ -1161,6 +1782,7 @@ M Call_PromoteType \
 #   INPUT "Prompt", A
 # Future file input is reserved as: INPUT #expr, vars...
 #-----------------------------------------
+@FUNCTION ParseINPUT
 :ParseINPUT
 @PUSHRETURN
 @Locals
@@ -1220,6 +1842,10 @@ M Call_PromoteType \
    @IF_NEQ_AV 0 NeedPrompt
       @PRT "? "
    @ENDIF
+   # READSI implementations may leave bytes after the typed text untouched.
+   # Clear the full buffer so string input is always NUL-terminated.
+   @Call(VAA) EmitByte InputBuf 0 INPUTBUF_SIZE
+   @POPNULL @POPNULL
    @READSI InputBuf
    @PRTNL
 
@@ -1317,9 +1943,11 @@ M Call_PromoteType \
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
 # ParseLET(Ptr):(Ptr)
 #-----------------------------------------
+@FUNCTION ParseLET
 :ParseLET
 @PUSHRETURN
 @Locals
@@ -1432,6 +2060,7 @@ M Call_PromoteType \
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
 # Format of token stream for DIM is
 # DIM_CODE VAR_TOKEN Length_Byte String "("_TOKEN INTEGER ")"_TOKEN EOL
@@ -1439,6 +2068,7 @@ M Call_PromoteType \
 #-----------------------------------------
 # ParseDIM(Ptr):(Ptr|0)
 # ----------------------------------------
+@FUNCTION ParseDIM
 :ParseDIM
 @PUSHRETURN
 @Locals
@@ -1446,10 +2076,9 @@ M Call_PromoteType \
    @Local DimSize
    @Local VarPtr
    @Local VarType
-   @Local VarName
    @Local EvalType
-   @Local HighWord
-   @Local StrLen
+   @Local ArrayMem
+   @Local ArrayPtr
 
    @POPI PtrIn
 
@@ -1499,28 +2128,43 @@ M Call_PromoteType \
    @INCI PtrIn
 
    #-------------------------
-   # Fetch existing type + name
+   # Fetch the existing scalar type. ParseVarName creates a scalar descriptor
+   # for a new name, so DIM can turn that descriptor into an array in place.
    #-------------------------
    @PUSHI VarPtr @ADD VAROFF_TypeID
    @PUSHS
+   @AND 0x7
    @POPI VarType
 
-   @PUSHI VarPtr @ADD VAROFF_Name
-   @PUSHS
-   @POPI VarName
+   @IF_EQ_AV 0 DimSize
+      @Call(AA) BasicRaiseError ERR_OUT_RANGE 0
+   @ENDIF
 
-   #-------------------------
-   # Delete old variable
-   #-------------------------
-   @Call(V) DelVar VarPtr
-   @POPNULL
+   # Allocate the array payload in words, with one leading word for its size.
+   @PUSHI DimSize
+   @IF_EQ_AV LONG_TYPE VarType
+      @SHL
+   @ENDIF
+   @IF_EQ_AV FLOAT_TYPE VarType
+      @SHL
+   @ENDIF
+   @SHL
+   @ADD 2
+   @POPI ArrayMem
+   @Call(VV) HeapNewObject RunTimeHeap ArrayMem
+   @IF_ULT_A 100
+      @Call(AA) BasicRaiseError ERR_MEMORY 0
+   @ENDIF
+   @POPI ArrayPtr
 
-   #-------------------------
-   # Create new array
-   #-------------------------
-   @MA2V 2 StrLen
-   @Call(AVVV) NewVar VarName StrLen VarType DimSize
-   @POPI VarPtr
+   @PUSHI DimSize
+   @POPII ArrayPtr
+   @PUSHI ArrayPtr
+   @PUSHI VarPtr @ADD VAROFF_Pay1
+   @POPS
+   @PUSHI VarType @OR 0x80
+   @PUSHI VarPtr @ADD VAROFF_TypeID
+   @POPS
 
    # Return updated pointer
    @PUSHI PtrIn
@@ -1528,9 +2172,11 @@ M Call_PromoteType \
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 #------------------------------------------------
 # BasicEval(Ptr):(type, Low, High, Ptr)
 #------------------------------------------------
+@FUNCTION BasicEvalModule
 :BasicEval
 @PUSHRETURN
 @Locals
@@ -1557,21 +2203,24 @@ M Call_PromoteType \
 @EndLocals
 @POPRETURN
 @RET
-   
+@ENDFUNCTION   
              
 
 #------------------------------------------------
 # ParseFactor(Inptr):(Type, Low, High, InPtr)
 # Returns: LowWord, HighWord, Type, NewPtr
 #------------------------------------------------
+@FUNCTION ParseFactor
 :ParseFactor
 @PUSHRETURN
 @Locals
    @Local InPtr
    @Local FieldLen
+   @Local FPStatus
    @Local LowWord
    @Local HighWord
    @Local OutType
+   @Local OperandType
    @Local VarPtr
    @Local NewIndex
    @Local StoreEnd
@@ -1596,8 +2245,8 @@ M Call_PromoteType \
       @POPI InPtr
       @POPI HighWord
       @POPI LowWord
-      @PUSHI OutType
       @POPI OutType
+      @PUSHI OutType
       @SWITCH
       @CASE INT_TYPE
           @PUSHI LowWord
@@ -1631,7 +2280,11 @@ M Call_PromoteType \
       @POPI InPtr
       @POPI HighWord
       @POPI LowWord
+      @POPI OperandType
       @MA2V INT_TYPE OutType
+      # Dispatch using the evaluated operand type. OutType is the result
+      # type and must not replace the type before the SWITCH.
+      @PUSHI OperandType
       @SWITCH
       @CASE INT_TYPE
           @IF_EQ_AV 0 LowWord
@@ -1691,6 +2344,7 @@ M Call_PromoteType \
       @ADDI FieldLen
       @POPI EndPtr
 
+
       # Temporarly Null Terminate the numeric text for stoi32
       @PUSHII EndPtr
       @POPI StoreEnd
@@ -1698,6 +2352,7 @@ M Call_PromoteType \
       @POPII EndPtr
 
       @Call(V) stoi32 InPtr
+
 
       # Restore original token stream word
       @PUSHI StoreEnd
@@ -1731,12 +2386,22 @@ M Call_PromoteType \
       @PUSHII InPtr @AND 0xff
       @POPI FieldLen
       @INCI InPtr
-      # FLOAT decode not implemented yet
-      @MA2V 0 LowWord
-      @MA2V 0 HighWord
       @PUSHI InPtr
       @ADDI FieldLen
-      @POPI InPtr
+      @POPI EndPtr
+      @PUSHII EndPtr
+      @POPI StoreEnd
+      @PUSH 0
+      @POPII EndPtr
+      @Call(V) S2FP_CODE InPtr
+      @POPI FPStatus
+      @POP32I(V) LowWord
+      @PUSHI StoreEnd
+      @POPII EndPtr
+      @MV2V EndPtr InPtr
+      @IF_NEQ_AV 0 FPStatus
+         @Call(AA) BasicRaiseError ERR_SYNTAX 0
+      @ENDIF
       @MA2V FLOAT_TYPE OutType
       @CBREAK
 
@@ -1865,14 +2530,15 @@ M Call_PromoteType \
    #---------------------------------
    @PUSHI4 OutType LowWord HighWord InPtr
 
-       @IF_NEQ_AV 0 Debug_Mode   @PRT "Return ParseFactor: " @StackDump @ENDIF
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
 #------------------------------
 # ParseTerm(InPtr):(Type, Low, High,Ptr)
 #------------------------------
+@FUNCTION ParseTerm
 :ParseTerm
 @PUSHRETURN
 @Locals
@@ -1921,9 +2587,11 @@ M Call_PromoteType \
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 #---------------------------------------
 # ApplyOpt(OptCode, TypeCode, AVarLow,AVarHigh, BVarLow, BVarHigh):(Type,Low,High)
 #---------------------------------------
+@FUNCTION ApplyOpt
 :ApplyOpt
 @PUSHRETURN
 @Locals
@@ -1950,6 +2618,10 @@ M Call_PromoteType \
           @Call32(VV) ADD32S AVarLow BVarLow
           @POP32I(V) AVarLow
           @CBREAK
+       @CASE FLOAT_TYPE
+          @Call32(VV) FP_ADD AVarLow BVarLow
+          @POP32I(V) AVarLow
+          @CBREAK
        @CDEFAULT
           @Call(AA) BasicRaiseError ERR_TYPE_MISMATCH 0
           @CBREAK
@@ -1968,6 +2640,10 @@ M Call_PromoteType \
           @Call32(VV) SUB32S AVarLow BVarLow
           @POP32I(V) AVarLow
           @CBREAK
+       @CASE FLOAT_TYPE
+          @Call32(VV) FP_SUB AVarLow BVarLow
+          @POP32I(V) AVarLow
+          @CBREAK
        @CDEFAULT
           @Call(AA) BasicRaiseError ERR_TYPE_MISMATCH 0
           @CBREAK
@@ -1984,6 +2660,10 @@ M Call_PromoteType \
           @CBREAK
        @CASE LONG_TYPE
           @Call32(VV) MUL32S AVarLow BVarLow
+          @POP32I(V) AVarLow
+          @CBREAK
+       @CASE FLOAT_TYPE
+          @Call32(VV) FP_MUL AVarLow BVarLow
           @POP32I(V) AVarLow
           @CBREAK
        @CDEFAULT
@@ -2012,6 +2692,10 @@ M Call_PromoteType \
           @Call32(VV) DIV32S AVarLow BVarLow
           @POP32I(V) AVarLow
           @POP32I(V) BVarLow
+          @CBREAK
+       @CASE FLOAT_TYPE
+          @Call32(VV) FP_DIV AVarLow BVarLow
+          @POP32I(V) AVarLow
           @CBREAK
        @CDEFAULT
           @Call(AA) BasicRaiseError ERR_TYPE_MISMATCH 0
@@ -2247,9 +2931,11 @@ M Call_PromoteType \
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 #-----------------------------------------------
 # ParseExpr(InPtr):(Type,LowWord,HighWord,InPtr)
 #-----------------------------------------------
+@FUNCTION ParseExpr
 :ParseExpr
 @PUSHRETURN
 @Locals
@@ -2281,10 +2967,6 @@ M Call_PromoteType \
        @CASE "+\0"
           @CBREAK
        @CASE "-\0"
-          @CBREAK
-       @CASE AND_TOKEN
-          @CBREAK
-       @CASE OR_TOKEN
           @CBREAK
        @CDEFAULT
           @POPNULL
@@ -2348,10 +3030,12 @@ M Call_PromoteType \
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
 #------------------------------
 # ParseRelation(InPtr):(Type, Low, High,Ptr)
 #------------------------------
+@FUNCTION ParseRelation
 :ParseRelation
 @PUSHRETURN
 @Locals
@@ -2411,10 +3095,12 @@ M Call_PromoteType \
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
 #------------------------------
 # ParseLogical(InPtr):(Type, Low, High,Ptr)
 #------------------------------
+@FUNCTION ParseLogical
 :ParseLogical
 @PUSHRETURN
 @Locals
@@ -2451,7 +3137,7 @@ M Call_PromoteType \
       @DO_NOTZERO
          @POPI Operation
          @INCI InPtr
-         @Call(V) ParseExpr InPtr
+         @Call(V) ParseRelation InPtr
          @POPI4 InPtr RightHigh RightLow RightType
 
          @Call_PromoteType LeftType LeftLow LeftHigh RightType RightLow RightHigh ResultType
@@ -2464,9 +3150,11 @@ M Call_PromoteType \
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
 #---------------------------------
 # ParseFunctionArgs(InPtr):[Type Low High Flag [Type Low High Flag .. ] InPtr Count ]
+@FUNCTION ParseFunctionArgs
 :ParseFunctionArgs
 @PUSHRETURN
 @Locals
@@ -2519,9 +3207,11 @@ M Call_PromoteType \
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 #---------------------------------
 # EvalFunctionCall(ArgCount Selected .. [ arg values ]):()
 #---------------------------------
+@FUNCTION EvalFunctionCall
 :EvalFunctionCall
 @PUSHRETURN
 @Locals
@@ -2547,7 +3237,7 @@ M Call_PromoteType \
          # Not valid number arguments for ABS
          @Call(AA) BasicRaiseError ERR_SYNTAX 0
       @ENDIF
-     JMP EFC_ABS_CODE
+     @JMP EFC_ABS_CODE
      @CBREAK
    @CASE STR_LEFT
      @POPNULL
@@ -2616,6 +3306,7 @@ M Call_PromoteType \
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 #-------------------------------
 # Child Blocks for Function dispatch
 #-------------------------------
@@ -2654,6 +3345,13 @@ M Call_PromoteType \
           @POPNULL
        @ENDIF
        @PUSH LONG_TYPE
+       @PUSHI LowWord
+       @PUSHI HighWord
+       @CBREAK
+    @CASE FLOAT_TYPE
+       @Call32(V) FP_ABS LowWord
+       @POP32I(V) LowWord
+       @PUSH FLOAT_TYPE
        @PUSHI LowWord
        @PUSHI HighWord
        @CBREAK
@@ -2929,7 +3627,7 @@ M Call_PromoteType \
        @Call(AA) BasicRaiseError ERR_TYPE_MISMATCH 0
     @ENDIF
     @Call(V) stoi32 LowWord
-    @Call(VV) HeapDeleteObject RunTimeHeap LowVal
+    @Call(VV) HeapDeleteObject RunTimeHeap LowWord
     @IF_NOTZERO  @Call(AA) BasicRaiseError ERR_MEMORY 0 @ELSE POPNULL @ENDIF
     @POP32I(V) LowWord
     @PUSH LONG_TYPE
@@ -2993,5 +3691,5 @@ M Call_PromoteType \
     
 
 
-M SIZESINCECOMMENT basic_eval.h
-@SIZESINCE  
+@ENDFUNCTION
+

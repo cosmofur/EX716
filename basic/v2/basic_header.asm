@@ -1,6 +1,8 @@
 # List of Global Functions
 # Required because 'I' files can't do second pass processing on content from 'I' files that are not yet loaded.
 G BasicCommandTable
+G KeyWordTable G CommandTable G TokenTable
+G BasicHelpText G BasicHelpText2 G BasicHelpText3
 G BasicMain    
 G DeleteLine
 G DirArgTableToEntry

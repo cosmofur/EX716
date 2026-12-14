@@ -1,13 +1,17 @@
-I common.mc
+.DATA 1
+.CODE 0
+I commonDS.mc
 I basic_common.h
-L softstack.ld
+L softstackDS.ld
 D heapmgr.ld
 #L hexdump.ld
 L mul.ld
 L div.ld
+L fpmath.ld
 D string.ld
 #L diskos_stub.ld
-D diskos.ld
+MF BASIC_DISKOS_NEAR_HEAP 1
+D basic_diskos24.ld
 D lmath.ld
 I basic_header.asm
 I basic_storage.asm
@@ -17,6 +21,12 @@ I basic_eval.asm
 
 # basic/v2/basic_main.asm
 # BASIC v2 – Editor Shell (ESX716 compliant)
+#
+# CPU24 layout: CS0 currently reaches 0xFAC6; writable BASIC state is in DS1.
+# commonDS routes @CALL through AUTOBANK_CALL, which can add far veneers for
+# routines enclosed by @FUNCTION/@ENDFUNCTION. Keep cross-routine jumps local
+# or make them explicitly far. Verify DS/ES restoration before relocating a
+# routine that uses the DS software stack.
 #
 # Responsibilities:
 #   - Prompt
@@ -32,7 +42,21 @@ I basic_eval.asm
 # BASIC entry point
 # --------------------------------------------------
 
+@FUNCTION BasicMain
 :BasicMain    
+    # Select the application's DS before any code that accesses writable
+    # globals, then initialize the DS-backed software stack before calls.
+    @PUSH 1
+    @SSET SegDS
+    @PUSH 1
+    @SSET SegES
+    @PUSH 1
+    @ADM
+    # Reserve [f000,f100) for the old far-call frame stack. The local-variable
+    # software stack starts at f100 so nested far calls cannot overwrite the
+    # BASIC globals and keyword table below it.
+    @DSSInitABS 1 0xfff0 0xf100
+
     @CALL SystemInit
     @CALL ProgramInit
 
@@ -47,6 +71,10 @@ I basic_eval.asm
     @PRT "> "
 
     # Read a full line (device handles editing & termination)
+    # READSI implementations may leave bytes after the typed text untouched.
+    # Clear the full buffer so it is always NUL-terminated after the read.
+    @Call(VAA) EmitByte InputBuf 0 INPUTBUF_SIZE
+    @POPNULL @POPNULL
     @READSI InputBuf
     @PRTNL
     @PRTSI InputBuf @PRTNL
@@ -61,10 +89,12 @@ I basic_eval.asm
     @Call(V) ParseLineOrCommand InputBuf    
 
     @JMP MainLoop
+@ENDFUNCTION
 
 #---------------------------------------------------
 # FixUpCaseCmd(InStr)
 #---------------------------------------------------
+@FUNCTION FixUpCaseCmd
  :FixUpCaseCmd
 @PUSHRETURN
 @Locals
@@ -140,6 +170,7 @@ I basic_eval.asm
 @EndLocals
 @POPRETURN
 @RET   
+@ENDFUNCTION
 
 # --------------------------------------------------
 # ParseLineOrCommand
@@ -148,6 +179,7 @@ I basic_eval.asm
 #   TOS = pointer to input buffer
 # --------------------------------------------------
 
+@FUNCTION ParseLineOrCommand
 :ParseLineOrCommand
 @PUSHRETURN
 @Locals
@@ -167,6 +199,7 @@ I basic_eval.asm
         @POPNULL
         @Call(VA) HeapNewObject RunTimeHeap TOLKBUF_SIZE @IF_ULT_A 100 @PRT "Memory Error" @POPNULL @JMP BasicPanic @ENDIF
         @POPI WorkBuf
+        @MV2V WorkBuf ActiveWorkBuf
         @Call(v) ParseLineNumber StrPtr  # return (linenum, textptr, textlen)        
         @POPI TextLen @POPI TextPtr @POPI LineNum
         @IF_NEQ_AV 0 TextLen
@@ -177,19 +210,23 @@ I basic_eval.asm
         @ENDIF        
         @Call(VVV) InsertOrDeleteLine LineNum WorkBuf TextLen
         @Call(VV) HeapDeleteObject RunTimeHeap WorkBuf @IF_GT_A 0 @PRT "Error Deleting Heap" @JMP BasicPanic @ENDIF @POPNULL
+        @MA2V 0 ActiveWorkBuf
     @ELSE
         @POPNULL
         # Command Data, no line number
         @Call(VA) HeapNewObject RunTimeHeap TOLKBUF_SIZE @IF_ULT_A 100 @PRT "Memory Error" @POPNULL @JMP BasicPanic @ENDIF
         @POPI WorkBuf
+        @MV2V WorkBuf ActiveWorkBuf
         @Call(vvAA) TokenizeStr StrPtr WorkBuf TOLKBUF_SIZE CommandTable
         @POPI TextLen
         @Call(v) ExecuteCommand WorkBuf
         @Call(VV) HeapDeleteObject RunTimeHeap WorkBuf @IF_GT_A 0 @PRT "Error Deleting Heap" @JMP BasicPanic @ENDIF @POPNULL
+        @MA2V 0 ActiveWorkBuf
     @ENDIF
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
 
 # --------------------------------------------------
@@ -203,6 +240,7 @@ I basic_eval.asm
 #   TextLen
 # --------------------------------------------------
 
+@FUNCTION ParseLineNumber
 :ParseLineNumber
 @PUSHRETURN
 @Locals
@@ -261,6 +299,7 @@ I basic_eval.asm
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
 
 # --------------------------------------------------
@@ -269,6 +308,7 @@ I basic_eval.asm
 # Simple v0 command dispatch
 # --------------------------------------------------
 
+@FUNCTION ExecuteCommand
 :ExecuteCommand
 @PUSHRETURN
 @Locals
@@ -276,7 +316,9 @@ I basic_eval.asm
     @Local FileName
     @Local StrLength
     @Local FileData
+    @Local FileData2
     @Local Index1
+    @Local MemArg
 
     @POPI BufPtr
     @WHEN
@@ -306,6 +348,13 @@ I basic_eval.asm
           @POPNULL
           @PRTLN "Bye..."
           @END
+          @CBREAK
+       @CASE HELPCODE
+          @POPNULL
+          @PRTS BasicHelpText
+          @PRTS BasicHelpText2
+          @PRTS BasicHelpText3
+          @JMP PCExit
           @CBREAK
        @CASE RUNCODE
           @POPNULL
@@ -372,14 +421,6 @@ I basic_eval.asm
           @ELSE
              @Call(AA)  BasicRaiseError ERR_SYNTAX 0
           @ENDIF
-          @POPNULL
-          @Call(VA) ParseQuotedArgument BufPtr DIR_FN_SIZE
-          @IF_NOTZERO
-             @POPNULL
-             @POPI2 BufPtr FileData
-          @ELSE
-             @Call(AA)  BasicRaiseError ERR_SYNTAX 0
-          @ENDIF
           # Call Type
           @Call(V) TYPEFILE FileData
           @Call(VV) HeapDeleteObject RunTimeHeap FileData @IF_GT_A 0 @Call(AA) BasicRaiseError ERR_MEMORY 0 @JMP BasicPanic @ENDIF @POPNULL
@@ -392,9 +433,10 @@ I basic_eval.asm
           @IF_NEQ_A STRING_TOKEN
               @POPNULL
               # Default is wildcard pattern
-              @Call(VV) HeapNewObject RunTimeHeap 10
+              @Call(VA) HeapNewObject RunTimeHeap 10
               @POPI FileData
-              @STRSETI "*\0" FileData
+              @PUSH "*\0"
+              @POPII FileData
           @ELSE
               @POPNULL
               @Call(VA) ParseQuotedArgument BufPtr DIR_FN_SIZE
@@ -435,8 +477,117 @@ I basic_eval.asm
          @POPNULL
          @JMP PCExit
          @CBREAK
+       @CASE RENAMECODE
+         @POPNULL
+         @LOADBII BufPtr
+         @IF_NEQ_A STRING_TOKEN
+            @POPNULL
+            @Call(AA) BasicRaiseError ERR_SYNTAX 0
+            @JMP PCExit
+         @ENDIF
+         @POPNULL
+         @Call(VA) ParseQuotedArgument BufPtr DIR_FN_SIZE
+         @IF_NOTZERO
+            @POPNULL
+            @POPI2 BufPtr FileData
+         @ELSE
+            @POPNULL
+            @Call(AA) BasicRaiseError ERR_SYNTAX 0
+            @JMP PCExit
+         @ENDIF
+
+         @LOADBII BufPtr
+         @IF_NEQ_A STRING_TOKEN
+            @POPNULL
+            @Call(VV) HeapDeleteObject RunTimeHeap FileData
+            @POPNULL
+            @Call(AA) BasicRaiseError ERR_SYNTAX 0
+            @JMP PCExit
+         @ENDIF
+         @POPNULL
+         @Call(VA) ParseQuotedArgument BufPtr DIR_FN_SIZE
+         @IF_NOTZERO
+            @POPNULL
+            @POPI2 BufPtr FileData2
+         @ELSE
+            @POPNULL
+            @Call(VV) HeapDeleteObject RunTimeHeap FileData
+            @POPNULL
+            @Call(AA) BasicRaiseError ERR_SYNTAX 0
+            @JMP PCExit
+         @ENDIF
+
+         @Call(VV) RENAMEDISK FileData FileData2
+         @Call(VV) HeapDeleteObject RunTimeHeap FileData2
+         @POPNULL
+         @Call(VV) HeapDeleteObject RunTimeHeap FileData
+         @POPNULL
+         @JMP PCExit
+         @CBREAK
        @CASE MEM_CODE
          @POPNULL
+         # MEM ON/OFF controls per-BASIC-line runtime diagnostics. The
+         # tokenizer leaves an unknown command argument as VAR_TOKEN,
+         # length, bytes; consume it here so it is not dispatched again.
+         @PUSHII BufPtr @AND 0xff
+         @IF_EQ_A VAR_TOKEN
+            @POPNULL
+            @PUSHI BufPtr @ADD 1 @PUSHS @AND 0xff
+            @IF_EQ_A 2
+               @POPNULL
+               @PUSHI BufPtr @ADD 2 @PUSHS @AND 0xff
+               @IF_EQ_A "O\0"
+                  @POPNULL
+                  @PUSHI BufPtr @ADD 3 @PUSHS @AND 0xff
+                  @IF_EQ_A "N\0"
+                     @POPNULL
+                     @MA2V 1 Debug_Mode
+                     @PRTLN "BASIC trace ON"
+                  @ELSE
+                     @POPNULL
+                     @PRTLN "Usage: MEM ON or MEM OFF"
+                  @ENDIF
+               @ELSE
+                  @POPNULL
+                  @PRTLN "Usage: MEM ON or MEM OFF"
+               @ENDIF
+            @ELSE
+               @POPNULL
+               @PUSHI BufPtr @ADD 1 @PUSHS @AND 0xff
+               @IF_EQ_A 3
+                  @POPNULL
+                  @PUSHI BufPtr @ADD 2 @PUSHS @AND 0xff
+                  @IF_EQ_A "O\0"
+                     @POPNULL
+                     @PUSHI BufPtr @ADD 3 @PUSHS @AND 0xff
+                     @IF_EQ_A "F\0"
+                        @POPNULL
+                        @PUSHI BufPtr @ADD 4 @PUSHS @AND 0xff
+                        @IF_EQ_A "F\0"
+                           @POPNULL
+                           @MA2V 0 Debug_Mode
+                           @PRTLN "BASIC trace OFF"
+                        @ELSE
+                           @POPNULL
+                           @PRTLN "Usage: MEM ON or MEM OFF"
+                        @ENDIF
+                     @ELSE
+                        @POPNULL
+                        @PRTLN "Usage: MEM ON or MEM OFF"
+                     @ENDIF
+                  @ELSE
+                     @POPNULL
+                     @PRTLN "Usage: MEM ON or MEM OFF"
+                  @ENDIF
+               @ELSE
+                  @POPNULL
+                  @PRTLN "Usage: MEM ON or MEM OFF"
+               @ENDIF
+            @ENDIF
+            @JMP PCExit
+         @ELSE
+            @POPNULL
+         @ENDIF
          @PRT "MEM Available: "
          @Call(V) HeapAvailable RunTimeHeap
          @PRTTOP
@@ -487,11 +638,13 @@ I basic_eval.asm
  @EndLocals
  @POPRETURN
  @RET
+@ENDFUNCTION
 
 #-------------------------------
 # MatchToken(PtrA,PtrB, Len):(0|1)
 # Searches string for exact match of LEN characters between PtrA and  PtrB
 #-------------------------------
+@FUNCTION MatchToken
 :MatchToken
 @PUSHRETURN
 @Locals
@@ -518,10 +671,12 @@ I basic_eval.asm
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
 #-----------------------------------------------------
 # NextToken(InPtr):(TokenType,StartPtr,EndPtr)
 #------------------------------------------------------
+@FUNCTION NextToken
 :NextToken
 @PUSHRETURN
 @Locals
@@ -631,7 +786,6 @@ I basic_eval.asm
     # Reach Here means search the TokenTable next
 
     @MA2V TokenTable TblPtr
-
     @LOADBII TblPtr
     @WHILE_NOTZERO
        @POPI Len
@@ -657,6 +811,94 @@ I basic_eval.asm
     @ENDWHILE
     @POPNULL
     # We reach here means no matchs in TokenTable
+
+    # The one-character punctuation entries trail the keyword table. Keep
+    # these common tokens working even when a banked table walk stops early.
+    @IF_EQ_AV "?\0" CH
+       @PUSH PRINT_CODE
+       @PUSHI StartPtr
+       @PUSHI CurPtr @ADD 1
+       @JMP NTReturnBlock
+    @ENDIF
+    @IF_EQ_AV "=\0" CH
+       @PUSHI CH
+       @PUSHI StartPtr
+       @PUSHI CurPtr @ADD 1
+       @JMP NTReturnBlock
+    @ENDIF
+    @IF_EQ_AV "+\0" CH
+       @PUSHI CH
+       @PUSHI StartPtr
+       @PUSHI CurPtr @ADD 1
+       @JMP NTReturnBlock
+    @ENDIF
+    @IF_EQ_AV "-\0" CH
+       @PUSHI CH
+       @PUSHI StartPtr
+       @PUSHI CurPtr @ADD 1
+       @JMP NTReturnBlock
+    @ENDIF
+    @IF_EQ_AV "*\0" CH
+       @PUSHI CH
+       @PUSHI StartPtr
+       @PUSHI CurPtr @ADD 1
+       @JMP NTReturnBlock
+    @ENDIF
+    @IF_EQ_AV "/\0" CH
+       @PUSHI CH
+       @PUSHI StartPtr
+       @PUSHI CurPtr @ADD 1
+       @JMP NTReturnBlock
+    @ENDIF
+    @IF_EQ_AV "^\0" CH
+       @PUSHI CH
+       @PUSHI StartPtr
+       @PUSHI CurPtr @ADD 1
+       @JMP NTReturnBlock
+    @ENDIF
+    @IF_EQ_AV "(\0" CH
+       @PUSHI CH
+       @PUSHI StartPtr
+       @PUSHI CurPtr @ADD 1
+       @JMP NTReturnBlock
+    @ENDIF
+    @IF_EQ_AV ")\0" CH
+       @PUSHI CH
+       @PUSHI StartPtr
+       @PUSHI CurPtr @ADD 1
+       @JMP NTReturnBlock
+    @ENDIF
+    @IF_EQ_AV "<\0" CH
+       @PUSHI CH
+       @PUSHI StartPtr
+       @PUSHI CurPtr @ADD 1
+       @JMP NTReturnBlock
+    @ENDIF
+    @IF_EQ_AV ">\0" CH
+       @PUSHI CH
+       @PUSHI StartPtr
+       @PUSHI CurPtr @ADD 1
+       @JMP NTReturnBlock
+    @ENDIF
+    @IF_EQ_AV ",\0" CH
+       @PUSHI CH
+       @PUSHI StartPtr
+       @PUSHI CurPtr @ADD 1
+       @JMP NTReturnBlock
+    @ENDIF
+    @IF_EQ_AV ";\0" CH
+       @PUSHI CH
+       @PUSHI StartPtr
+       @PUSHI CurPtr @ADD 1
+       @JMP NTReturnBlock
+    @ENDIF
+    @IF_EQ_AV "#\0" CH
+       @PUSHI CH
+       @PUSHI StartPtr
+       @PUSHI CurPtr @ADD 1
+       @JMP NTReturnBlock
+    @ENDIF
+
     # Next option is user or funciton variable.
     @Call(V) ISAlphaNum CurPtr
     @WHILE_NOTZERO
@@ -681,11 +923,13 @@ I basic_eval.asm
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
 
 #--------------------------------------------------
 # RmComments(StrPtr):StrPtr
 #--------------------------------------------------
+@FUNCTION RmComments
 :RmComments
 @PUSHRETURN
 @Locals
@@ -694,6 +938,7 @@ I basic_eval.asm
    @Local RetPtr
 
    @POPI StrPtr
+
    @MV2V StrPtr RetPtr
    @MA2V 0 QuoteFlag      # Toggle to deal with possible '#'s in quoted text.
 
@@ -732,10 +977,12 @@ I basic_eval.asm
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 
 #---------------------------------------------------
 # CmdTableLookup(StrPtr,StrLen,Table)
 #---------------------------------------------------
+@FUNCTION CmdTableLookup
 :CmdTableLookup
 @PUSHRETURN
 @Locals
@@ -748,10 +995,13 @@ I basic_eval.asm
    @POPI InStrLen
    @POPI StrPtr
 
-   @PUSHII TablePtr
+
+   # Keyword-table entries are <byte length><text><word token>, matching
+   # TokenizeStr's table walk. Keep the length read and cursor step byte-sized.
+   @PUSHII TablePtr @AND 0xff
    @WHILE_NOTZERO
       @POPI StrLength
-      @INC2I TablePtr
+      @INCI TablePtr
       @IF_EQ_VV StrLength InStrLen
          @Call(VVV) strncmp StrPtr TablePtr StrLength
          @IF_ZERO
@@ -763,7 +1013,7 @@ I basic_eval.asm
          @POPNULL
       @ENDIF
       @PUSHI TablePtr @ADDI StrLength @ADD 2 @POPI TablePtr
-      @PUSHII TablePtr
+      @PUSHII TablePtr @AND 0xff
    @ENDWHILE
    @POPNULL
    # Exit this way means no match use -1 as failure flag
@@ -772,9 +1022,11 @@ I basic_eval.asm
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 #--------------------------------------------------
 # TokenizeStr(InPtr,OutPtr, MaxOutSize, TablePtr)
 #--------------------------------------------------
+@FUNCTION TokenizeStr
 :TokenizeStr
 @PUSHRETURN
 @Locals
@@ -921,24 +1173,56 @@ I basic_eval.asm
 
 @POPRETURN
 @RET
+@ENDFUNCTION
 ####
 #-----------------------------
 # BasicPanic
 # catastrophic, recover to command line
 #-----------------------------
 :BasicPanic
+   # Errors can arrive through far calls; establish the interpreter's fixed
+   # application segments and word addressing before touching DS globals.
+   @PUSH 1
+   @SSET SegDS
+   @PUSH 1
+   @SSET SegES
+   @PUSH 1
+   @ADM
+   # A nonlocal panic can bypass an automatic bank-call veneer. Reset its
+   # saved-segment stack before any later far calls use the root record.
+   @PUSHI __DSS_BOTTOM
+   @PUSH __SS_ROOT_FAR_SP
+   @ESO
+   @POPS
+   @PUSHI __DSS_BOTTOM
+   @SUB 0x100
+   @PUSH __SS_ROOT_FAR_ES
+   @ESO
+   @POPS
    @MA2V RET_ERROR RET_CODE
-   @MA2V ERR_INTERNAL_FAULT RET_ERRTYPE
+   @IF_EQ_AV 0 RET_ERRTYPE
+      @MA2V ERR_INTERNAL_FAULT RET_ERRTYPE
+   @ENDIF
    @MV2V BPC RET_ERRLINE
    @POPI RET_ERRINFO    # Top of stack will have calling address
    @SCLR
+   @MA2V 0 BPC
+   @MA2V 0 BPCChanged
+   @MA2V 0 RUN_ACTIVE
+   @MA2V 0 LogicStackTop
    @MV2V __SS_TOP __SS_SP
    @INC2I __SS_SP
+   @IF_NEQ_AV 0 ActiveWorkBuf
+      @Call(VV) HeapDeleteObject RunTimeHeap ActiveWorkBuf
+      @POPNULL
+      @MA2V 0 ActiveWorkBuf
+   @ENDIF
    @JMP MainLoop        # JMPS rather than call as no reason to return here.
 #-------------------------------------
 # BasicRaiseError(ERR_TYPE, ERR_DOMAIN)
 # Put system into error state allow roll back.
 #-------------------------------------
+@FUNCTION BasicRaiseError
 :BasicRaiseError
 @PUSHRETURN
    @LocalVar ERR_TYPE 01
@@ -952,6 +1236,8 @@ I basic_eval.asm
    @ENDIF
    @PRTNL
    @MA2V RET_ERROR RET_CODE
+   @MV2V ERR_TYPE RET_ERRTYPE
+   @MV2V ERR_DOMAIN RET_ERRDOM
 
    @IF_EQ_AV 1 RUN_ACTIVE
       @MV2V BPC RET_ERRLINE
@@ -963,10 +1249,12 @@ I basic_eval.asm
 @POPRETURN
    @CALL BasicPanic
 @RET
+@ENDFUNCTION
 
 #--------------------------
 # CodeToString(InCode)
 #-------------------------
+@FUNCTION CodeToString
 :CodeToString
 @PUSHRETURN
 @Locals
@@ -1020,9 +1308,11 @@ I basic_eval.asm
 @EndLocals
 @POPRETURN
 @RET
+@ENDFUNCTION
 #----------------------------------------
 # BasicCheckBreak():BreakFlag
 #----------------------------------------
+@FUNCTION BasicCheckBreak
 :BasicCheckBreak
 @PUSHRETURN
 
@@ -1046,6 +1336,7 @@ I basic_eval.asm
    @PUSHI BreakFlag
 @POPRETURN
 @RET
+@ENDFUNCTION
 
 
 
@@ -1057,6 +1348,6 @@ I basic_eval.asm
 # --------------------------------------------------
 # Program entry point
 # --------------------------------------------------
-.ORG BasicMain
-M SIZESINCECOMMENT basic_main.h
-@SIZESINCE  
+.ENTRY BasicMain
+# Omit SIZESINCE here: the final module report currently fails expression
+# resolution for OldHereVar in the segmented CPU24 assembly path.

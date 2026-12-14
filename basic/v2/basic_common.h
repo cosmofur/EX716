@@ -18,6 +18,7 @@ M BASIC_COMMONFLAG 1
 =TYPECODE 0xd7
 =RENAMECODE 0xd8
 =DELETECODE 0xd9
+=HELPCODE 0xda
 
 
 #
@@ -80,9 +81,12 @@ M BASIC_COMMONFLAG 1
 =LAST_FUNC_CODE 0xcf
 
 # Logic
-=AND_TOKEN    0xd0
-=OR_TOKEN     0xd1
-=NOT_TOKEN    0xd2
+# These tokens share KeyWordTable with immediate commands. Keep them out of
+# the 0xd0-0xda command range so AND/OR/NOT survive tokenization in programs.
+=AND_TOKEN    0x93
+=OR_TOKEN     0x94
+=NOT_TOKEN    0x95
+=ENDIF_CODE   0x96
 # Data Catagoty and Multi character tolkens
 =STRING_TOKEN   0xe0
 =VAR_TOKEN      0xe1
@@ -98,107 +102,292 @@ M BASIC_COMMONFLAG 1
 
 =EOL_TOKEN      0xfb
 
-# IMPORTANT:
-# KeywordTable MUST be sorted by descending string length.
-# This ensures longest-match-first semantics (e.g. PRINTF before PRINT).
-# New keywords MUST be inserted in the correct order.
-  @PRTLN "ERROR Illegal Jump to low memory" @StackDump @END
+# TokenizeStr collects the full identifier before doing an exact-length
+# table lookup, so keyword order does not determine longest-match behavior.
+# Keep each entry's length, spelling, and token word together.
 
-:KeyWordTable
-:CommandTable
-:TokenTable
-$$3 "RUN" RUNCODE
-$$4 "LIST" LISTCODE
-$$4 "LOAD" LOADCODE
-$$4 "SAVE" SAVECODE
-$$3 "NEW" NEWCODE
-$$4 "QUIT" QUITCODE
-$$3 "DIR" DIRCODE
-$$4 "TYPE" TYPECODE
-$$6 "RENAME" RENAMECODE
-$$6 "DELETE" DELETECODE
-$$5 "PRINT" PRINT_CODE
-$$5 "INPUT" INPUT_CODE
-$$7 "COLORBG" COLORBG_CODE
-$$7 "COLORFG" COLORFG_CODE
-$$6 "CURSOR" CURSOR_CODE
-$$6 "MOVEXY" MOVEXY_CODE
-$$6 "PRINTF" PRINTF_CODE
-$$6 "FWRITE" FWRITE_CODE
-$$6 "RETURN" RETURN_CODE
-$$5 "COLOR" COLOR_CODE
-$$5 "FREAD" FREAD_CODE
-$$5 "CLOSE" CLOSE_CODE
-$$5 "PRINT" PRINT_CODE
-$$5 "GOSUB" GOSUB_CODE
-$$5 "WHILE" WHILE_CODE
-$$4 "ATAN" ATAN_CODE
-$$4 "MOVE" MOVE_CODE
-$$4 "SEEK" SEEK_CODE
-$$4 "FPUT" FPUT_CODE
-$$4 "FGET" FGET_CODE
-$$4 "OPEN" OPEN_CODE
-$$4 "STOP" STOP_CODE
-$$4 "GOTO" GOTO_CODE
-$$4 "WEND" WEND_CODE
-$$4 "NEXT" NEXT_CODE
-$$4 "STEP" STEP_CODE
-$$4 "ELSE" ELSE_CODE
-$$4 "THEN" THEN_CODE
-$$4 "STR$" STR_STR
-$$3 "ASC" STR_ASC
-$$4 "CHR$" STR_CHR
-$$3 "VAL" VAL_CODE
-$$3 "LEN" LEN_CODE
-$$3 "RND" RND_CODE
-$$3 "INT" INT_CODE
-$$3 "SGN" SGN_CODE
-$$3 "ABS" ABS_CODE
-$$3 "TAN" TAN_CODE
-$$3 "COS" COS_CODE
-$$5 "LEFT$" STR_LEFT
-$$6 "RIGHT$" STR_RIGHT
-$$4 "MID$" STR_MID
-$$3 "SIN" SIN_CODE
-$$3 "CLS" CLS_CODE
-$$3 "EOF" EOF_CODE
-$$3 "END" END_CODE
-$$3 "DIM" DIM_CODE
-$$3 "LET" LET_CODE
-$$3 "FOR" FOR_CODE
-$$3 "MEM" MEM_CODE
-$$2 "TO" TO_CODE
-$$2 "IF" IF_CODE
-$$2 "<>" NE_TOKEN
-$$2 "<=" LE_TOKEN
-$$2 "=<" LE_TOKEN
-$$2 ">=" GE_TOKEN
-$$2 "=>" GE_TOKEN
-$$3 "AND" AND_TOKEN
-$$2 "OR"  OR_TOKEN
-$$3 "NOT" NOT_TOKEN
-$$6 "String" STRING_TOKEN
-$$6 "Symbol" VAR_TOKEN
-$$7 "LineNum" LINE_REFERENCE
-$$8 "FloatNum" FLOAT_TOKEN
-$$7 "LongNum" LONG_TOKEN
-$$1 "?"     PRINT_CODE
-$$1 "=" "=\0"          # Single character codes with valid values are here.
-$$1 "+" "+\0"
-$$1 "-" "-\0"
-$$1 "*" "*\0"
-$$1 "/" "/\0"
-$$1 "^" "^\0"
-$$1 "(" "(\0"
-$$1 ")" ")\0"
-$$1 "<" "<\0"
-$$1 ">" ">\0"
-$$1 "," ",\0"
-$$1 ";" ";\0"
-$$1 "#" "#\0"
-$$1 "^" "^\0"
-
-0       # END OF LIST
+::KeyWordTable $$5
+::__ "GOSUB"
+::__ GOSUB_CODE
+::__ $$3
+::__ "RUN"
+::__ RUNCODE
+::__ $$4
+::__ "LIST"
+::__ LISTCODE
+::__ $$4
+::__ "LOAD"
+::__ LOADCODE
+::__ $$4
+::__ "SAVE"
+::__ SAVECODE
+::__ $$3
+::__ "NEW"
+::__ NEWCODE
+::__ $$4
+::__ "QUIT"
+::__ QUITCODE
+::__ $$4
+::__ "HELP"
+::__ HELPCODE
+::__ $$3
+::__ "DIR"
+::__ DIRCODE
+::__ $$4
+::__ "TYPE"
+::__ TYPECODE
+::__ $$6
+::__ "RENAME"
+::__ RENAMECODE
+::__ $$6
+::__ "DELETE"
+::__ DELETECODE
+::__ $$5
+::__ "PRINT"
+::__ PRINT_CODE
+::__ $$5
+::__ "INPUT"
+::__ INPUT_CODE
+::__ $$7
+::__ "COLORBG"
+::__ COLORBG_CODE
+::__ $$7
+::__ "COLORFG"
+::__ COLORFG_CODE
+::__ $$6
+::__ "CURSOR"
+::__ CURSOR_CODE
+::__ $$6
+::__ "MOVEXY"
+::__ MOVEXY_CODE
+::__ $$6
+::__ "PRINTF"
+::__ PRINTF_CODE
+::__ $$6
+::__ "FWRITE"
+::__ FWRITE_CODE
+::__ $$6
+::__ "RETURN"
+::__ RETURN_CODE
+::__ $$5
+::__ "COLOR"
+::__ COLOR_CODE
+::__ $$5
+::__ "FREAD"
+::__ FREAD_CODE
+::__ $$5
+::__ "CLOSE"
+::__ CLOSE_CODE
+::__ $$5
+::__ "PRINT"
+::__ PRINT_CODE
+::__ $$5
+::__ "WHILE"
+::__ WHILE_CODE
+::__ $$5
+::__ "ENDIF"
+::__ ENDIF_CODE
+::__ $$4
+::__ "ATAN"
+::__ ATAN_CODE
+::__ $$4
+::__ "MOVE"
+::__ MOVE_CODE
+::__ $$4
+::__ "SEEK"
+::__ SEEK_CODE
+::__ $$4
+::__ "FPUT"
+::__ FPUT_CODE
+::__ $$4
+::__ "FGET"
+::__ FGET_CODE
+::__ $$4
+::__ "OPEN"
+::__ OPEN_CODE
+::__ $$4
+::__ "STOP"
+::__ STOP_CODE
+::__ $$4
+::__ "GOTO"
+::__ GOTO_CODE
+::__ $$4
+::__ "WEND"
+::__ WEND_CODE
+::__ $$4
+::__ "NEXT"
+::__ NEXT_CODE
+::__ $$4
+::__ "STEP"
+::__ STEP_CODE
+::__ $$4
+::__ "ELSE"
+::__ ELSE_CODE
+::__ $$4
+::__ "THEN"
+::__ THEN_CODE
+::__ $$4
+::__ "STR$"
+::__ STR_STR
+::__ $$3
+::__ "ASC"
+::__ STR_ASC
+::__ $$4
+::__ "CHR$"
+::__ STR_CHR
+::__ $$3
+::__ "VAL"
+::__ VAL_CODE
+::__ $$3
+::__ "LEN"
+::__ LEN_CODE
+::__ $$3
+::__ "RND"
+::__ RND_CODE
+::__ $$3
+::__ "INT"
+::__ INT_CODE
+::__ $$3
+::__ "SGN"
+::__ SGN_CODE
+::__ $$3
+::__ "ABS"
+::__ ABS_CODE
+::__ $$3
+::__ "TAN"
+::__ TAN_CODE
+::__ $$3
+::__ "COS"
+::__ COS_CODE
+::__ $$5
+::__ "LEFT$"
+::__ STR_LEFT
+::__ $$6
+::__ "RIGHT$"
+::__ STR_RIGHT
+::__ $$4
+::__ "MID$"
+::__ STR_MID
+::__ $$3
+::__ "SIN"
+::__ SIN_CODE
+::__ $$3
+::__ "CLS"
+::__ CLS_CODE
+::__ $$3
+::__ "EOF"
+::__ EOF_CODE
+::__ $$3
+::__ "END"
+::__ END_CODE
+::__ $$3
+::__ "DIM"
+::__ DIM_CODE
+::__ $$3
+::__ "LET"
+::__ LET_CODE
+::__ $$3
+::__ "FOR"
+::__ FOR_CODE
+::__ $$3
+::__ "MEM"
+::__ MEM_CODE
+::__ $$2
+::__ "TO"
+::__ TO_CODE
+::__ $$2
+::__ "IF"
+::__ IF_CODE
+::__ $$2
+::__ "<>"
+::__ NE_TOKEN
+::__ $$2
+::__ "<="
+::__ LE_TOKEN
+::__ $$2
+::__ "=<"
+::__ LE_TOKEN
+::__ $$2
+::__ ">="
+::__ GE_TOKEN
+::__ $$2
+::__ "=>"
+::__ GE_TOKEN
+::__ $$3
+::__ "AND"
+::__ AND_TOKEN
+::__ $$2
+::__ "OR"
+::__ OR_TOKEN
+::__ $$3
+::__ "NOT"
+::__ NOT_TOKEN
+::__ $$6
+::__ "String"
+::__ STRING_TOKEN
+::__ $$6
+::__ "Symbol"
+::__ VAR_TOKEN
+::__ $$7
+::__ "LineNum"
+::__ LINE_REFERENCE
+::__ $$8
+::__ "FloatNum"
+::__ FLOAT_TOKEN
+::__ $$7
+::__ "LongNum"
+::__ LONG_TOKEN
+::__ $$1
+::__ "?"
+::__ PRINT_CODE
+::__ $$1
+::__ "="
+::__ "=\0"
+::__ $$1
+::__ "+"
+::__ "+\0"
+::__ $$1
+::__ "-"
+::__ "-\0"
+::__ $$1
+::__ "*"
+::__ "*\0"
+::__ $$1
+::__ "/"
+::__ "/\0"
+::__ $$1
+::__ "^"
+::__ "^\0"
+::__ $$1
+::__ "("
+::__ "(\0"
+::__ $$1
+::__ ")"
+::__ ")\0"
+::__ $$1
+::__ "<"
+::__ "<\0"
+::__ $$1
+::__ ">"
+::__ ">\0"
+::__ $$1
+::__ ","
+::__ ",\0"
+::__ $$1
+::__ ";"
+::__ ";\0"
+::__ $$1
+::__ "#"
+::__ "#\0"
+::__ $$1
+::__ "^"
+::__ "^\0"
+::__ 0
+=CommandTable KeyWordTable
+=TokenTable KeyWordTable
+::BasicHelpText "HELP\nRUN\nLIST\nNEW\nQUIT\nSAVE \"filename\"\nLOAD \"filename\"\nDIR [\"pattern\"]\nTYPE \"filename\"\nDELETE \"filename\"\nRENAME \"old\" \"new\"\nMEM [ON|OFF]\n\0"
+::BasicHelpText2 "PRINT [expression|string|variable] [,] [;] (? is PRINT)\nINPUT [\"prompt\"[;|,]] variable [, variable...]\nLET variable = expression|string (LET may be omitted)\nDIM variable(count)\nIF expression THEN line-number or block IF ... THEN / ELSE / ENDIF\nWHILE expression / WEND\nGOTO line-number\nGOSUB line-number\nRETURN\n\0"
+::BasicHelpText3 "FOR variable = start TO limit [STEP increment]\nNEXT [variable]\nEND\nABS(number)\nLEFT$(string, length)\nRIGHT$(string, length)\nMID$(string, start, length)\nLEN(string)\nVAL(string)\nSTR$(number)\nCHR$(number)\nASC(string)\nOperators: + - * /, comparisons = <> < <= > >=, AND OR NOT\nArguments: [optional], | separates alternatives, ... repeats\n\0"
 #
 # Return Codes:
 =RET_OK 0           # Program RAN OK
@@ -246,6 +435,7 @@ $$1 "^" "^\0"
 # BASIC runtime logic stack. Each frame is LOGIC_FRAME_SIZE bytes.
 =LOGIC_FRAME_GOSUB 1
 =LOGIC_FRAME_FOR   2
+=LOGIC_FRAME_WHILE 3
 =LOGIC_FRAME_OFF_TYPE       0
 =LOGIC_FRAME_OFF_RESUME_BPC 2
 =LOGIC_FRAME_OFF_VARPTR     4
@@ -267,7 +457,6 @@ $$1 "^" "^\0"
 #USE  SUB32S
 
 #USE HeapDefineMemory
-#USE HeapDeleteObjecct
 #USE HeapDeleteObject
 #USE HeapListMap
 #USE HeapAvailable
@@ -277,6 +466,8 @@ $$1 "^" "^\0"
   
 #USE DirReadEntry
 #USE DiskClose
+#USE DiskOpen
+#USE DiskSetFileName
 #USE DiskFileReadLine
 #USE DiskFileWrite
 #USE DiskNewBuffer
@@ -307,8 +498,6 @@ P end ofdefinintions of #USE for string.ld
 
 G BasicPanic
 
-M SIZESINCECOMMENT basic_common.h
-@SIZESINCE  
 ENDBLOCK
 
   

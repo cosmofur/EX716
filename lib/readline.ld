@@ -7,7 +7,7 @@ G ReadLine
 G ReadLineInitHistory
 G ReadLineSaveHistory
 G ReadLineLoadHistory
-wG DeleteChar
+G DeleteChar
 G ReadLineDebugInput
 :ReadLineDebugInput 0
 =DEFAULT 0
@@ -505,7 +505,7 @@ G HIST_SUCCESS G HIST_FULL G HIST_TOOLARGE G HIST_BADINDEX
    @POPI2 Index HistPtr
 
    @RLHistoryCount HistPtr
-   @IF_GT_V Index
+   @IF_UGT_V Index
       @POPNULL
       @RLHistoryDataStart HistPtr
       @POPI RecordPtr
@@ -557,7 +557,7 @@ G HIST_SUCCESS G HIST_FULL G HIST_TOOLARGE G HIST_BADINDEX
     # --------------------------------
 
     @RLHistoryCount HistPtr
-    @IF_LT_V Index
+    @IF_ULT_V Index
        @POPNULL
        @MA2V HIST_BADINDEX ReturnCode
        @JMP RLHistoryAdd_EXIT
@@ -583,7 +583,7 @@ G HIST_SUCCESS G HIST_FULL G HIST_TOOLARGE G HIST_BADINDEX
     @RLHistorySize HistPtr
     @SUB HIST_HEADERSIZE
 
-    @IF_LT_V RecordSize
+    @IF_ULT_V RecordSize
        @POPNULL
        @MA2V HIST_TOOLARGE ReturnCode
        @JMP RLHistoryAdd_EXIT
@@ -605,7 +605,7 @@ G HIST_SUCCESS G HIST_FULL G HIST_TOOLARGE G HIST_BADINDEX
     @POPI FreeSpace
 
     @PUSHI FreeSpace
-    @IF_LT_V RecordSize
+    @IF_ULT_V RecordSize
        @POPNULL
        @MA2V HIST_FULL ReturnCode
        @JMP RLHistoryAdd_EXIT
@@ -730,19 +730,200 @@ G HIST_SUCCESS G HIST_FULL G HIST_TOOLARGE G HIST_BADINDEX
 :RLHistoryAppend
 @PUSHRETURN
 @Locals
+   @Local HistPtr
+   @Local StrPtr
+   @POPI2 StrPtr HistPtr
+
+   @PUSHI HistPtr
+   @RLHistoryCount HistPtr
+   @ADD 1
+   @CALL RLHistoryAdd
 @EndLocals
 @POPRETURN
 @RET
 
 # ====================================
 # RLHistoryRemove(HistPtr,Index)
-# Output: History status codes
+# Output: History status code
+#
+# Remove a logical history record and
+# compact the physical history storage.
 # ====================================
 @FUNCTION RLHistoryRemove
 :RLHistoryRemove
 @PUSHRETURN
 @Locals
+    @Local HistPtr
+    @Local Index
+    @Local MoveSize
+    @Local MoveSource
+    @Local ReturnCode
+    @Local ToDeleteStr
+    @Local ToDeleteRec
+    @Local ToDeleteLen
+    @Local PrevRecord
+    @Local WalkRecords
+    @Local NextRecord
+
+    @POPI2 Index HistPtr
+
+    # --------------------------------
+    # Locate record to delete.
+    # Also validates Index.
+    # --------------------------------
+
+    @Call(VV) RLHistoryGet HistPtr Index
+    @IF_ZERO
+       @POPNULL
+       @MA2V HIST_BADINDEX ReturnCode
+       @JMP RLHistoryRemove_EXIT
+    @ENDIF
+
+    @DUP
+    @POPI ToDeleteStr
+    @SUB 2
+    @POPI ToDeleteRec
+
+    @Call(V) strlen ToDeleteStr
+    @ADD 3
+    @POPI ToDeleteLen
+
+    # --------------------------------
+    # Get successor of deleted record.
+    # --------------------------------
+
+    @PUSHII ToDeleteRec
+    @POPI NextRecord
+
+    # --------------------------------
+    # Unlink record from logical list.
+    # --------------------------------
+
+    @PUSHI Index
+    @IF_ZERO
+       @POPNULL
+
+       # Removing first logical record.
+
+       @FILL_AT_V HistPtr HIST_DATASTART NextRecord
+    @ELSE
+       @POPNULL
+
+       # Locate preceding logical record.
+
+       @DECI Index
+       @Call(VV) RLHistoryGet HistPtr Index
+       @SUB 2
+       @POPI PrevRecord
+
+       # Bypass deleted record.
+
+       @PUSHI NextRecord
+       @POPII PrevRecord
+    @ENDIF
+
+    # --------------------------------
+    # Walk entire remaining logical list.
+    #
+    # Adjust pointers targeting records
+    # physically beyond deleted record.
+    #
+    # Continue traversal using ORIGINAL
+    # addresses until compaction is done.
+    # --------------------------------
+
+    @RLHistoryDataStart HistPtr
+    @POPI WalkRecords
+
+    @PUSHI WalkRecords
+    @WHILE_NOTZERO
+       @POPNULL
+
+       # Save original next pointer.
+
+       @PUSHII WalkRecords
+       @POPI NextRecord
+
+       # Adjust link if target will move.
+
+       @PUSHI NextRecord
+       @IF_UGT_V ToDeleteRec
+          @SUBI ToDeleteLen
+          @POPII WalkRecords
+       @ELSE
+          @POPNULL
+       @ENDIF
+
+       # Continue using original pointer.
+
+       @MV2V NextRecord WalkRecords
+       @PUSHI WalkRecords
+    @ENDWHILE
+    @POPNULL
+
+    # --------------------------------
+    # Adjust head pointer if necessary.
+    # --------------------------------
+
+    @RLHistoryDataStart HistPtr
+    @IF_UGT_V ToDeleteRec
+       @SUBI ToDeleteLen
+       @FILL_AT_S HistPtr HIST_DATASTART
+    @ELSE
+       @POPNULL
+    @ENDIF
+
+    # --------------------------------
+    # Calculate compaction source.
+    # --------------------------------
+
+    @PUSHI ToDeleteRec
+    @ADDI ToDeleteLen
+    @POPI MoveSource
+
+    # --------------------------------
+    # Calculate number of bytes to move.
+    # --------------------------------
+
+    @RLHistoryDataEnd HistPtr
+    @SUBI MoveSource
+    @POPI MoveSize
+
+    # --------------------------------
+    # Compact physical storage.
+    # Skip if deleting physical tail.
+    # --------------------------------
+
+    @PUSHI MoveSize
+    @IF_NOTZERO
+       @POPNULL
+       @Call(VVV) memmove ToDeleteRec MoveSource MoveSize
+    @ELSE
+       @POPNULL
+    @ENDIF
+
+    # --------------------------------
+    # Update allocation boundary.
+    # --------------------------------
+
+    @RLHistoryDataEnd HistPtr
+    @SUBI ToDeleteLen
+    @FILL_AT_S HistPtr HIST_DATAEND
+
+    # --------------------------------
+    # Decrement record count.
+    # --------------------------------
+
+    @RLHistoryCount HistPtr
+    @SUB 1
+    @FILL_AT_S HistPtr HIST_COUNT
+
+    @MA2V HIST_SUCCESS ReturnCode
+
+:RLHistoryRemove_EXIT
+    @PUSHI ReturnCode
+
 @EndLocals
 @POPRETURN
 @RET
-
+@ENDFUNCTION

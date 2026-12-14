@@ -1,4 +1,4 @@
-I common.mc
+I commonDS.mc
 # basic/v2/basic_storage.asm
 # BASIC v2 – Program Line Storage (ESX716 compliant)
 #
@@ -21,52 +21,52 @@ G PROGRAM_MEMORY_START
 G RenderLine
 
 
-:ProgramUsed         0           # WORD
+::ProgramUsed         0           # WORD
 G ProgramLineCount
-:ProgramLineCount    0           # WORD
+::ProgramLineCount    0           # WORD
 G ProgramLineCapacity
-:ProgramLineCapacity 0           # WORD
+::ProgramLineCapacity 0           # WORD
 
-:FirstLinePtr        0           # WORD
+::FirstLinePtr        0           # WORD
 
-:FreePtr             0           # WORD
-
-G ProgramLinCount
-:ProgramLineCount    0           # WORD
+::FreePtr             0           # WORD
 
 G LineTableBase
-:LineTableBase       0           # WORD
+::LineTableBase       0           # WORD
 
 G NullProgram
-:NullProgram         1           # Word 1 means no program in memory
+::NullProgram         1           # Word 1 means no program in memory
 
 G RunTimeHeap
-:RunTimeHeap           0
-:VarHeapBase         0
-:VarFirstEntry       0           # WORD, first of used created variables.
+::RunTimeHeap           0
+::VarHeapBase         0
+::VarFirstEntry       0           # WORD, first of used created variables.
 
 
-:ArenaSize    0         # WORD
+::ArenaSize    0         # WORD
 # Eval Engine Storage
-:BPC          0
-:LRL          0
-:RET_CODE     0
-:RET_ERRTYPE  0
-:RET_ERRLINE  0
-:RET_ERRDOM   0
-:RET_ERRINFO  0
-:RUN_ACTIVE   0
-:Debug_Mode   0
-:InputBuf     0
-:LogicStackBase 0
-:LogicStackTop  0
+::BPC          0
+::BPCChanged   0
+::LRL          0
+::RET_CODE     0
+::RET_ERRTYPE  0
+::RET_ERRLINE  0
+::RET_ERRDOM   0
+::RET_ERRINFO  0
+::RUN_ACTIVE   0
+::Debug_Mode   0
+G ActiveWorkBuf
+::ActiveWorkBuf 0
+::InputBuf     0
+::LogicStackBase 0
+::LogicStackTop  0
 #  Break Logic Control
 G BreakPollMask
-:BreakPollMask 0xf
+::BreakPollMask 0xf
 G BreakPollCounter
-:BreakPollCounter
+::BreakPollCounter 0
 G BreakFlag
-:BreakFlag 0
+::BreakFlag 0
 #
 
 
@@ -87,8 +87,8 @@ G InputBuf
 # As the SystemInit setups things like the SoftStack
 # it can not safely use SoftStack dependended functions
 # So we keep a few words of local storage here.
-:InitWorkSize 0
-:InitReturn 0
+::InitWorkSize 0
+::InitReturn 0
 
 :SystemInit
     #
@@ -96,22 +96,16 @@ G InputBuf
 
     @POPI InitReturn
     
-    @PUSH 0xfffe
-    @SUB _END_
+    @PUSH 0xf000
+    @SUB __DEND
     @POPI InitWorkSize
-    @Call(AV) HeapDefineMemory _END_ InitWorkSize
+    @Call(AV) HeapDefineMemory __DEND InitWorkSize
     @IF_ULT_A 100
         @PRT "Error allocating main heap."
         @END
     @ENDIF
     @POPI RunTimeHeap
 
-    # Create the SoftStack large enough to allow some decent level of funciton recursion.
-    =SoftStackSize 1536
-    @Call(VA) HeapNewObject RunTimeHeap SoftStackSize @IF_ULT_A 100 @PRT "Memory Error" @JMP BasicPanic @ENDIF
-    @DUP @ADD SoftStackSize @SWP
-    @CALL SetSSStack
-    #
     # Setup in the InputBuf
     @Call(VA) HeapNewObject RunTimeHeap INPUTBUF_SIZE @IF_ULT_A 100 @PRT "Memory Error" @JMP BasicPanic @ENDIF
     @POPI InputBuf
@@ -271,7 +265,7 @@ M ZeroOutVar @MA2V 0 %1
 #   CurPtr PrevPtr Found
 # --------------------------------------------------
 
-:FindLine
+:FindLinePosition
 @PUSHRETURN
 
     @LocalVar LineNum 01
@@ -375,7 +369,7 @@ M ZeroOutVar @MA2V 0 %1
     @POPI TextPtr
     @POPI LineNum
 
-    @Call(V) FindLine LineNum
+    @Call(V) FindLinePosition LineNum
     @POPI Found
     @POPI PrevPtr
     @POPI CurPtr
@@ -699,6 +693,9 @@ M ZeroOutVar @MA2V 0 %1
    @POPI EndPtr
    @PUSHI EndPtr
    @WHILE_UGT_V Ptr          # While EndPtr > Ptr
+      # WHILE uses the pushed EndPtr value as its condition. Consume the
+      # previous iteration's value before the body; another is pushed below.
+      @POPNULL
       @PUSHII Ptr
       @POPI LineNum
       @Call(VV) LinePrefix OutBuf LineNum
@@ -1157,6 +1154,7 @@ M ZeroOutVar @MA2V 0 %1
 #--------------------------------------
 # NewVar(StrPtr, StrLen, Type, Index):VarPtr
 #--------------------------------------
+@FUNCTION NewVar
 :NewVar
 @PUSHRETURN
     @LocalVar StrPtr     01
@@ -1271,6 +1269,7 @@ M ZeroOutVar @MA2V 0 %1
     @RestoreVar 01
 @POPRETURN
 @RET
+@ENDFUNCTION
 #
 #---------------------------------------
 # DelVar(VarPtr):(0|1)
@@ -1796,9 +1795,3 @@ M ZeroOutVar @MA2V 0 %1
 @EndLocals
 @POPRETURN
 @RET
-
-M SIZESINCECOMMENT basic_storage.h
-@SIZESINCE  
-
-
-            
