@@ -668,12 +668,10 @@ M ValidateLineTarget \
          @POPNULL
          @JMP IsBlockIFSkipPayload
       @ENDIF
-      @PUSHI Token
       @IF_INRANGE_AB INT_TOKEN LONG_TOKEN
          @POPNULL
          @JMP IsBlockIFSkipPayload
       @ENDIF
-      @PUSHI Token
       @IF_EQ_A VAR_TOKEN
          @POPNULL
          @JMP IsBlockIFSkipPayload
@@ -682,7 +680,6 @@ M ValidateLineTarget \
       @JMP IsBlockIFNext
 
    :IsBlockIFSkipPayload
-      @INCI ScanPtr
       @PUSHII ScanPtr @AND 0xff @POPI Length
       @PUSHI ScanPtr @ADD 1 @ADDI Length @POPI ScanPtr
    :IsBlockIFNext
@@ -802,7 +799,6 @@ M ValidateLineTarget \
 
     @PUSHII Ptr @AND 0xff
     @WHILE_NEQ_A EOL_TOKEN
-        @POPNULL
         @POPI Token
         @INCI Ptr
         # STRING, numeric, and variable tokens carry a byte length followed
@@ -813,12 +809,10 @@ M ValidateLineTarget \
            @POPNULL
            @JMP SkipToEOLPayload
         @ENDIF
-        @PUSHI Token
         @IF_INRANGE_AB INT_TOKEN LONG_TOKEN
            @POPNULL
            @JMP SkipToEOLPayload
         @ENDIF
-        @PUSHI Token
         @IF_EQ_A VAR_TOKEN
            @POPNULL
            @JMP SkipToEOLPayload
@@ -1250,6 +1244,7 @@ M ValidateLineTarget \
 #-----------------------------------------
 # PrintCommand(Ptr)
 #-----------------------------------------
+::PrintEvalString 0 * 16  # 32 bytes for FP2S output
 @FUNCTION PrintCommand
 :PrintCommand
 @PUSHRETURN
@@ -1259,7 +1254,6 @@ M ValidateLineTarget \
     @Local EvalHigh
     @Local EvalType
     @Local NoNewLine
-    @Local EvalStr 32
 
     @ADD 1
     @POPI Ptr
@@ -1299,9 +1293,10 @@ M ValidateLineTarget \
                 @MA2V 0 NoNewLine
                 @CBREAK
              @CASE FLOAT_TYPE
-                @Call32(VVA) FP2S EvalLow EvalStr 31
+                @PUSHI2 EvalLow EvalHigh
+                @PUSH PrintEvalString @PUSH 31 @CALL FP2S
                 @POPNULL
-                @PRTSI EvalStr
+                @PRTS PrintEvalString
                 @MA2V 0 NoNewLine
                 @CBREAK
              @CASE STRING_TYPE
@@ -1773,6 +1768,45 @@ M Call_PromoteType \
 @RET
 @ENDFUNCTION
 
+# ParseFloatText(StrPtr):(Low, High, Status)
+# Trim whitespace around a writable INPUT or VAL string for S2FP_CODE.
+@FUNCTION ParseFloatText
+:ParseFloatText
+@PUSHRETURN
+@Locals
+   @Local StartPtr
+   @Local ScanPtr
+   @Local EndPtr
+   @Local SavedChar
+
+   @POPI StartPtr
+   @LOADBII StartPtr @CALL IsWhiteSpace
+   @WHILE_NOTZERO
+      @POPNULL @INCI StartPtr @LOADBII StartPtr @CALL IsWhiteSpace
+   @ENDWHILE
+   @POPNULL
+
+   @MV2V StartPtr ScanPtr
+   @MV2V StartPtr EndPtr
+   @LOADBII ScanPtr
+   @WHILE_NOTZERO
+      @CALL IsWhiteSpace
+      @INCI ScanPtr
+      @IF_ZERO @MV2V ScanPtr EndPtr @ENDIF
+      @POPNULL
+      @LOADBII ScanPtr
+   @ENDWHILE
+   @POPNULL
+
+   @LOADBII EndPtr @POPI SavedChar
+   @PUSH 0 @STOREBII EndPtr
+   @Call(V) S2FP_CODE StartPtr
+   @PUSHI SavedChar @STOREBII EndPtr
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
 # ParseINPUT(Ptr):(Ptr)
 # Console INPUT support:
 #   INPUT A
@@ -1907,10 +1941,19 @@ M Call_PromoteType \
          @MA2V 0 EvalHigh
          @MA2V STRING_TYPE EvalType
       @ELSE
-         @Call(V) stoi SegmentPtr
-         @POPI EvalLow
-         @MA2V 0 EvalHigh
-         @MA2V INT_TYPE EvalType
+         @IF_EQ_AV FLOAT_TYPE VarType
+            @Call(V) ParseFloatText SegmentPtr
+            @POPI3 Tok EvalHigh EvalLow
+            @IF_NEQ_AV 0 Tok
+               @Call(AA) BasicRaiseError ERR_SYNTAX 0
+            @ENDIF
+            @MA2V FLOAT_TYPE EvalType
+         @ELSE
+            @Call(V) stoi SegmentPtr
+            @POPI EvalLow
+            @MA2V 0 EvalHigh
+            @MA2V INT_TYPE EvalType
+         @ENDIF
       @ENDIF
 
       @Call(VVVV) CoerceType VarType EvalType EvalLow EvalHigh
@@ -2258,6 +2301,9 @@ M Call_PromoteType \
           @Call32(V) COMP232 LowWord
           @POP32I(V) LowWord
           @CBREAK          
+      @CASE FLOAT_TYPE
+          @PUSHI HighWord @XOR 0x8000 @POPI HighWord
+          @CBREAK
       @CDEFAULT
           @Call(AA) BasicRaiseError ERR_TYPE_MISMATCH 0
           @CBREAK
@@ -3349,11 +3395,10 @@ M Call_PromoteType \
        @PUSHI HighWord
        @CBREAK
     @CASE FLOAT_TYPE
-       @Call32(V) FP_ABS LowWord
-       @POP32I(V) LowWord
+       @POPNULL
        @PUSH FLOAT_TYPE
        @PUSHI LowWord
-       @PUSHI HighWord
+       @PUSHI HighWord @AND 0x7fff
        @CBREAK
     @CDEFAULT
        # Not a valid type fo ABS
@@ -3619,18 +3664,50 @@ M Call_PromoteType \
     @PUSHI LowWord
     @PUSHI HighWord
 @JMP EFCReturn
-############################ VAL  (INT only for now)
+############################ VAL
 :EFC_VAL_CODE
     # Pop String argument: Type
     @POPI4 FlagVal HighWord LowWord TypeCode
     @IF_NEQ_AV STRING_TYPE TypeCode
        @Call(AA) BasicRaiseError ERR_TYPE_MISMATCH 0
     @ENDIF
-    @Call(V) stoi32 LowWord
-    @Call(VV) HeapDeleteObject RunTimeHeap LowWord
-    @IF_NOTZERO  @Call(AA) BasicRaiseError ERR_MEMORY 0 @ELSE POPNULL @ENDIF
-    @POP32I(V) LowWord
-    @PUSH LONG_TYPE
+    @MV2V LowWord TempStr
+    @MV2V LowWord Position
+    # Skip whitespace, the optional sign, and decimal digits. A point or
+    # exponent marker selects floating point. Base prefixes stay with stoi32.
+    @LOADBII Position @CALL IsWhiteSpace
+    @WHILE_NOTZERO
+       @POPNULL @INCI Position @LOADBII Position @CALL IsWhiteSpace
+    @ENDWHILE
+    @POPNULL
+    @LOADBII Position
+    @IF_EQ_A "+\0" @INCI Position @ENDIF
+    @IF_EQ_A "-\0" @INCI Position @ENDIF
+    @POPNULL
+    @Call(V) ISNumeric Position
+    @WHILE_NOTZERO
+       @POPNULL @INCI Position @Call(V) ISNumeric Position
+    @ENDWHILE
+    @POPNULL
+    @LOADBII Position @POPI Position
+    @MA2V LONG_TYPE TypeCode
+    @IF_EQ_AV ".\0" Position @MA2V FLOAT_TYPE TypeCode @ENDIF
+    @IF_EQ_AV "E\0" Position @MA2V FLOAT_TYPE TypeCode @ENDIF
+    @IF_EQ_AV "e\0" Position @MA2V FLOAT_TYPE TypeCode @ENDIF
+    @MA2V 0 FlagVal
+    @IF_EQ_AV FLOAT_TYPE TypeCode
+       @Call(V) ParseFloatText TempStr
+       @POPI3 FlagVal HighWord LowWord
+    @ELSE
+       @Call(V) stoi32 TempStr
+       @POPI2 HighWord LowWord
+    @ENDIF
+    @Call(VV) HeapDeleteObject RunTimeHeap TempStr
+    @IF_NOTZERO @Call(AA) BasicRaiseError ERR_MEMORY 0 @ENDIF @POPNULL
+    @IF_NEQ_AV 0 FlagVal
+       @Call(AA) BasicRaiseError ERR_SYNTAX 0
+    @ENDIF
+    @PUSHI TypeCode
     @PUSHI LowWord
     @PUSHI HighWord
 @JMP EFCReturn
@@ -3654,17 +3731,33 @@ M Call_PromoteType \
 :EFC_STR_CODE
     # Pop String argument: Type
     @POPI4 FlagVal HighWord LowWord TypeCode
-    @IF_NEQ_AV INT_TYPE TypeCode
-       @Call(AA) BasicRaiseError ERR_TYPE_MISMATCH 0
-    @ENDIF    
-    # Max length of Numeric string will be 12 characters (with null)
-    @Call(VA) HeapNewObject RunTimeHeap 12 @IF_ULT_A 100 @Call(AA) BasicRaiseError ERR_MEMORY 0 @ENDIF
-    @POPI TempStr
-    # Only support base 10
-    @PUSHI TempStr
-    @PUSH32I(V) LowWord
-    @PUSH 10
-    @CALL i32tos # Do to mixed types need to use older call style
+    @IF_EQ_AV FLOAT_TYPE TypeCode
+       @Call(VA) HeapNewObject RunTimeHeap 32 @IF_ULT_A 100 @Call(AA) BasicRaiseError ERR_MEMORY 0 @ENDIF
+       @POPI TempStr
+       @PUSHI2 LowWord HighWord @PUSHI TempStr @PUSH 32 @CALL FP2S
+       @IF_LT_A 0
+          @POPNULL
+          @Call(VV) HeapDeleteObject RunTimeHeap TempStr @POPNULL
+          @Call(AA) BasicRaiseError ERR_OUT_RANGE 0
+       @ENDIF
+       @POPNULL
+    @ELSE
+       @IF_NEQ_AV INT_TYPE TypeCode
+          @Call(AA) BasicRaiseError ERR_TYPE_MISMATCH 0
+       @ENDIF
+       @Call(VA) HeapNewObject RunTimeHeap 12 @IF_ULT_A 100 @Call(AA) BasicRaiseError ERR_MEMORY 0 @ENDIF
+       @POPI TempStr
+       # Sign-extend the BASIC INT for the 32-bit decimal formatter.
+       @PUSHI TempStr
+       @PUSHI LowWord
+       @IF_LT_A 0
+          @PUSH 0xffff
+       @ELSE
+          @PUSH 0
+       @ENDIF
+       @PUSH 10
+       @CALL i32tos
+    @ENDIF
     @PUSH STRING_TYPE
     @PUSHI TempStr
     @PUSH  0    

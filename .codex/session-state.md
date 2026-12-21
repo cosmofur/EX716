@@ -2157,3 +2157,368 @@ libraries, runtime libraries, and DiskOS. The requested refresh is complete.
   zero/inside-range branches. Array operations, loops, GOTO/GOSUB, comparisons,
   NOT, AND/OR, string functions, VAL/STR$/ASC/CHR$, arithmetic, and `?` output
   completed. `git diff --check` passed. No repository-wide test suite was run.
+
+## CPU24 far-jump and automatic banking discussion (2026-12-15)
+
+- Traced the live `cpu_base.py` and `lib/commonDS.mc` paths. AutoBank replays a
+  captured function if it overflows, then resolves `AUTOBANK_CALL` using
+  final code label banks. Ordinary `@JMP` stays near. A cross-bank `@CALL`
+  reaches a caller-bank veneer that emits `FJMPS` to a target-bank far entry.
+  Explicit `@FJMP bank label` expands to two pushes and `FJMPS`.
+- Both `tests/cpu24-auto-bank-entry.asm` and `tests/cpu24-auto-bank-sequence.asm`
+  passed with `CPUPATH=lib python3 cpu24.py -q -f`. The entry fixture's `-K`
+  output confirmed the CS0 veneer jumps to the generated CS2 entry. No
+  assembler changes or follow-up implementation requested.
+
+- Discussed a macro-driven alternative. Use `CodeLabelBanks` plus the existing
+  offset for a 24-bit code target, preserve ordinary word operands, and select
+  near/far macro expansions per site. Current `%FIELD` inserts low bits at a
+  shift and expands before forward references can resolve. A deferred bank
+  operand or a layout pass would be needed. Recheck placement after expansions
+  grow, and preserve the replay override at macro definition/dispatch. No code
+  change requested.
+
+- Verified a temporary two-argument `JMP_TEST` macro on CPU24. Existing
+  `IF_EQ` and `IF_NE` with `ENDBLOCK`, `MF`, and `CURRENT_CODE_BANK` selected
+  a near jump in CS0 and a far jump to CS2. The runtime printed both PASS
+  markers. Replacing `JMP` itself with that two-argument prototype broke
+  existing nested one-argument jumps. Preserve `@JMP label` for production,
+  inject the resolved bank before the comparison, and validate placement
+  after replay. No assembler source was changed.
+
+- Tested the one-argument `@JMP Label` override with a simulated layout
+  table in `/tmp/ex716-jmp-replay-sJDv2u/multibank-jmp.asm`. Native and
+  interpreted CPU24 both passed near jumps in CS0 and CS2 and far jumps in
+  both directions. Interpreted trace confirmed near `JMP` and far
+  `PUSH bank; PUSH offset; FJMPS`, including forward offset resolution.
+  The table is preloaded by the fixture. Automatic layout replay and
+  `%CSOF` remain unimplemented. No assembler source was changed.
+
+- Reviewed compatibility of making the bank-aware macro the default `JMP`,
+  and consequences of splitting a function across banks. Preserve near
+  encodings for same-bank and numeric offset targets, and resolve generated
+  and forward labels before selecting instruction size. A split would need
+  reserved bridge space, preserved source instructions, cross-bank branch
+  and return handling, and rules for code-relative data and CSO pairs.
+  Recommended whole-function placement by default with explicit split
+  points if needed. `FAIL` was local to the simulated test program.
+
+## CPU24 default bank-aware JMP (2026-12-15)
+
+- Implemented one-argument `@JMP` in `lib/commonDS.mc` with assembly-time
+  conditionals and `@SHORT_JMP` as the explicit near form. `cpu_base.py`
+  records jump bank choices and replays CLI source when final symbol banks
+  disagree. Whole-function transactions still place overflowed functions
+  together. Automatic call trampolines and conditional call targets keep
+  their near encodings and existing return ABI.
+- Added `tests/cpu24-jmp-banks.asm`. Growing a three-byte jump into a
+  seven-byte jump forces a function from CS0 into CS3, which then changes
+  an earlier jump. The fixture passes native and interpreted CPU24, with
+  traced transitions CS0->CS3->CS2->CS0 and both explicit and generated
+  short jumps. AutoBank entry/sequence, segment, DS runtime, CPU profiles,
+  Python compile, and diff checks passed. BASIC was outside verification.
+- Discussed a tagged return record as a prospective ABI. A shared RET must
+  dispatch at runtime and preserve any required flags. Existing prologues,
+  argument offsets, soft-stack helpers, and indirect calls would require
+  migration or adapters. No tagged ABI implemented.
+
+- User proposed selecting the classic ABI with `I common.mc` and the tagged
+  ABI with `I commonDS.mc` for the whole assembly job. Both includes currently
+  share `COMMON_SEEN`, so the first include wins, including transitive
+  includes. Shared `softstack.ld` needs ABI-aware routines because several
+  use a one-word return address directly. A standalone prototype at
+  `/tmp/ex716-tagged-abi-8QUBRU/tagged-return.asm` passed native and interpreted
+  CPU24 with the same callee returning to near and far callers, including a
+  far return to a PC above `0x8000`. Production ABI selection is unchanged.
+
+- Confirmed the library split: classic `softstack.ld` can keep its ABI, and
+  `softstackDS.ld` already exports the same public wrapper names for segmented
+  callers. Its return wrappers currently move one word. The documented inline
+  `DSSPushRaw` and `DSSPopRaw` still swap stack words as if they had a helper
+  return PC, so using them verbatim failed. Test-local copies without those
+  swaps saved tag then PC and restored PC then tag in
+  `/tmp/ex716-tagged-abi-8QUBRU/tagged-softstack-ds.asm`. Native and interpreted
+  CPU24 passed nested near/far calls, argument/result and sentinel checks,
+  and recovery of the original software-stack remaining size. Both production
+  libraries retain their current ABI pending the coordinated call/return cutover.
+
+## Tagged CPU24 call ABI implementation and library audit (2026-12-15)
+
+- Implemented the tagged return convention behind `MF TAGGED_CALL_ABI 1`
+  before `I commonDS.mc`. Near and far CALL use the same tagged `RET`,
+  including automatic bank placement, indirect calls, and flag-preserving
+  dispatch. `softstackDS.ld` moves two return words and its four leaf
+  helpers handle either layout. `softstack.ld` and the default ABI remain
+  compatible with existing callers pending the library migration.
+- `tests/cpu24-tagged-call.asm` passed in native and interpreted CPU24.
+  Existing DS runtime, far-code, auto-bank entry/sequence, bank-aware JMP,
+  and diff checks passed. BASIC was excluded from testing.
+- Audited 360 literal `@FUNCTION` blocks in `lib`: 37 omit an explicit
+  return save or far entry, and 19 assume a one-word return address. Five
+  belong to classic `softstack.ld`, four are handled by the tagged path in
+  `softstackDS.ld`, leaving ten in screen/event/banked_runtime/io. Detailed
+  report: `/tmp/ex716-return-audit-q9NES8/library-return-audit.txt`. Raw
+  entry labels and explicit gateway protocols were outside this count.
+
+## Review of four tagged-ABI library edits (2026-12-15)
+
+- Preserved the user's tagged leaf changes and added classic one-word paths.
+  `banked_runtime.ld` keeps its single-word move helpers and moves both
+  words at `B2_PUSHRETURN`/`B2_POPRETURN` in tagged builds. The banked probe
+  passed both ABIs in both CPU24 engines, including CS0 to CS2, B2's nested
+  callback into CS0, the tagged direct far entry, and restoration of FP/SP.
+- `screen.ld` now removes the entire return record while consuming cursor
+  arguments and emits inline CSI for the five affected entries. `event.ld`
+  preserves both return layouts and places ActiveEventTable in data memory.
+  Output and stack sentinels passed on classic CPU and tagged CPU24.
+- `io.ld` keeps the user's `PUSHRETURN`/`POPRETURN`, closes the function block,
+  allocates its variables in data memory, and appends characters directly
+  instead of passing their integer value as a `strcat` pointer. Classic and
+  tagged CPU24 read `abx`; tagged runs also verified EOF and length limits.
+- Probe sources: `/tmp/ex716-abi-review-ywrXuW`. Existing CPU24 DS runtime,
+  tagged-call, and AutoBank entry fixtures passed, as did `git diff --check`.
+  Full application testing and the tagged ABI default switch were outside
+  this review.
+
+## Relocatable code design discussion (2026-12-15)
+
+- User opened a separate project for code that can run at different offsets,
+  using an alternate macro include. For a first single-CS model, encode code
+  labels as image offsets, supply the load base from a loader-provided fixed
+  location, and calculate the actual PC before `JMPS`. CALL also calculates
+  the actual continuation before saving it, allowing ordinary `RET @JMPS`.
+  Preserve flags across the address addition. Conditional branches and
+  stored code pointers need an explicit relocation policy.
+- User clarified that `lib/common-reloc.mc` was an earlier ROM/RAM separation
+  effort and should not be the basis for this project. Start a separate mode
+  from the current macros. Discussion only; no assembler mode changes.
+
+- User proposed an executable relocation table for load-time fixups. Design
+  discussion favors recording each emitted address-bearing word, including
+  already-defined symbols, and serializing patch section/offset plus the
+  target section or relocation kind. With loader fixups, native conditional
+  JMP, direct JMP, CALL continuations, and stored pointers can remain normal
+  instructions or words. EXC01 currently stores fixed banks/entry and has no
+  fixup table. A versioned format and two-load-address fixture were discussed.
+
+- User asked where the relocation table would fit in the EXC container.
+  Proposed keeping EXC01 unchanged and placing a sector-padded relocation
+  table between a versioned EXC header and the existing segment payloads.
+  Keep the segment descriptor format in the header; store relocation record
+  count/length there and calculate the first payload sector from table size.
+  Both the host and native DiskOS loaders currently assume payload starts
+  at sector 1 and would need to recognize the new version explicitly.
+
+## EXC02 host load-offset implementation (2026-12-15)
+
+- Implemented `cpu24.py --relocatable` for a versioned EXC02 file and
+  `--load-offset N` / `--load-offset=N` for the host loader. The header has
+  a relocation count after the existing segment descriptors. Five-byte
+  records use a descriptor index plus 16-bit patch offset, target descriptor
+  index, and fixup kind. The zero-padded table precedes the segment images.
+- Assembler records symbolic word operands, label aliases, and both immediate
+  and deferred references. EXC02 applies one common byte offset within every
+  declared bank, fixes up the target offset words and entry PC, and validates
+  malformed tables, overlap, near branches, and 16-bit bounds before copying
+  anything to VM memory. Nonzero offsets for EXC01 are rejected. The native
+  DiskOS loader still accepts EXC01 only. No independent per-bank offsets,
+  address-bearing byte/32-bit relocations, or `.DATACOPY` support in EXC02.
+- Added EXC02 docs and `tests/test_cpu24_exc02.py`. Corrected the existing
+  EXC01 test fixture to fill its per-bank watermark list without replacing it
+  with a dictionary. All seven EXC tests pass, including a two-sector fixup
+  table, one unchanged three-bank image at several offsets, and bad input.
+  Native fast offset execution, tagged calls, bank-aware JMP, DS runtime,
+  CPU profiles, Python compile, and diff checks also passed.
+
+- Discussed a possible `--load-offset BANK:OFFSET` syntax. Current CLI accepts
+  only a byte offset and rejects `5:0x100`. Proposed mapping the original
+  entry bank to BANK while preserving described banks' relative spacing and
+  adding OFFSET within each bank. Supporting this also requires bank-word
+  fixups for far transfers and pointers and explicit in-image bank values,
+  plus remapping the header's initial segment registers. No code change.
+
+## BASIC v2 validation on current source (2026-12-15)
+
+- Ran all five `.Bas`/`.bas` files in `basic/v2` through a fresh native CPU24
+  source assembly in `/tmp/ex716-basic-validation-DEWRP5/basic/v2`. Expression,
+  FOR, combined regression, and RETURN with unfinished loops passed. With input
+  101, the feature test underflowed at PC `0x31a1` after line 160. The saved
+  workspace `basic_main.exc` failed on its first command in a separate check
+  and was not used as the source baseline. The copied guest disk remained
+  byte-identical to the workspace image.
+- `SkipToEOL` discards the token still left by `WHILE_NEQ_A` before storing it
+  and pushes redundant copies while checking token kinds. Tested a repair
+  only in a copy under `/tmp/ex716-basic-validation-DEWRP5/probe/basic/v2`.
+  Its fresh EXC01 ran a minimal false inline IF and completed the feature
+  test with 101, 7, 0, and -7. The last two took the wrong nested branch and
+  left stack entries. A skipped outer IF with inner `IF X=3 THEN` overflowed
+  the hardware stack. `IsBlockIF` pushes redundant token copies and advances
+  past the payload length before reading it. No proposed fix for that routine
+  was tested during this investigation.
+- Confirmed `PRINT STR$(-7)` prints `65529` while `PRINT -7` prints `-7`.
+  `EFC_STR_CODE` passes a BASIC INT low word with zero high word to `i32tos`.
+  A direct `? 42` passed. User requested investigation, so no BASIC source or
+  validation file was edited in the workspace. `git diff --check -- basic/v2`
+  passed. Logs are in the two temporary directories above.
+
+## BASIC v2 IF scanner fixes (2026-12-15)
+
+- Fixed `SkipToEOL` to consume the token left by the loop condition exactly
+  once and reuse a single copy for its payload checks. Fixed `IsBlockIF`
+  to reuse its token and read the length immediately after the token byte.
+  Both still skip string, variable, and numeric payloads before examining
+  the next token. Preserved the user's existing float-print edits.
+- Built a fresh EXC01 from the current source in `/tmp/ex716-basic-if-13SbLY`.
+  All four regression files and the feature test with 101, 7, 0, and -7
+  passed the expected IF branches. An added probe covered true and false
+  inline IF, a skipped inline IF, nested block IF with string payload, and
+  nested IF in a skipped ELSE. Three consecutive RUNs produced the expected
+  output without diagnostics. The prior partial build failed the same probe
+  by taking the inner ELSE and leaking stack words. `git diff --check` passed.
+- Next BASIC issues from validation: negative `STR$` zero-extends its input;
+  the earlier saved executable hit an invalid opcode on its first command.
+  Repository disk and saved executable were untouched during the IF work.
+
+## BASIC v2 signed STR$ and VAL fixes (2026-12-15)
+
+- `STR$` now supplies an explicit sign-extension word when passing a BASIC
+  INT to `i32tos`. `VAL` now pops high and low words into the two named
+  locals, in stack order. Its old `LowWord+2` store used `FlagVal` rather
+  than `HighWord`, which dropped the sign or high digits in a round trip.
+- Verified a fresh EXC01 in `/tmp/ex716-basic-str-Y3Mcf4/basic/v2`. Signed
+  16-bit endpoints, zero, positive/negative integers, a variable, a computed
+  value, `VAL(STR$(-7))`, and `VAL` of `65536` and `-65537` passed. All four
+  BASIC regression files, feature cases 101/7/0/-7, and the repeated nested
+  IF probe also passed. Only `basic/v2/basic_eval.asm` and this handoff were
+  edited in the workspace for this task.
+
+## BASIC v2 decimal literal fix (2026-12-16)
+
+- Reproduced `PRINT 1.5` returning `655445`. `NextToken` had accepted a
+  decimal point but always returned `INT_TOKEN`. It now emits `FLOAT_TOKEN`
+  for digit-leading decimals, reserves the complete numeric token payload,
+  and accepts the existing `!` float-variable suffix. Float unary minus flips
+  the sign bit. `PRINT` passes FP2S the actual output pointer and size.
+- BASIC has separate CS and DS banks. Moved fpmath constants, status,
+  printing workspace and scaling table to data declarations. Segmented
+  `Call32(AV)` and `Call32(VA)` now fetch inline immediates through CS while
+  reading variables through DS. A tokenizer-only build still returned ERR:1
+  until the data bank handling was fixed.
+- Fresh EXC01 at `/tmp/ex716-basic-float-JsvEfg/basic/v2/basic_main.exc`.
+  Verified decimal PRINT, unary minus, mixed arithmetic, `!` assignments,
+  LIST and RUN of stored float lines, and integer output. All previous BASIC
+  regressions passed. A separate-bank parse/format probe round-tripped 1.5,
+  and the existing FP2S fixture passed all 171 checks. `git diff --check`
+  passed. The decimal lexer still follows its digit-leading input convention.
+
+- Float compatibility inventory on the verified BASIC image: `PRINT`, `!`
+  assignment, unary minus, and `+ - * /` work. `ABS` has a float case but
+  `ABS(-1.5)` prints -1.5 and leaks the switch selector. The case assumes
+  adjacent low/high locals in the wrong order, like the earlier VAL bug.
+  `STR$(1.5)`, float comparisons and `NOT 0.0` report ERR:4. `VAL("1.5")`
+  still uses the integer parser and prints 655445. `INPUT X!` with 1.25
+  printed 0. Trig tokens have no BASIC dispatch implementation, and `SQR`
+  is not exposed. Inventory only, with runtime output at
+  `/tmp/ex716-basic-float-JsvEfg/basic/v2/float-functions.out`.
+
+## BASIC float ABS, STR$, VAL and INPUT (2026-12-16)
+
+- Fixed float `ABS` to consume its switch selector and clear the sign bit of
+  the actual high word. Added FP2S formatting to `STR$` for float arguments.
+  `VAL` uses S2FP_CODE for a decimal point or exponent, preserving its
+  signed 32-bit integer and base-prefix conversion. `INPUT` uses S2FP_CODE
+  for `!` targets, including array elements. A BASIC helper trims whitespace
+  around writable float text for both input paths and restores the buffer.
+- Fresh EXC01 and test logs under `/tmp/ex716-basic-float-functions-nvkuo6/`.
+  Verified positive, negative, signed-zero and integer ABS, integer/float
+  STR$, fractional and exponent VAL, integer/hex VAL, float round trips,
+  malformed value recovery, mixed INPUT and float arrays. The four BASIC
+  regressions, all four feature inputs and repeated nested IF passed.
+  `git diff --check` passed and the copied guest disk remained byte-identical.
+- User reserved comparisons, logic, and additional math built-ins for a
+  separate session. This work changed only the BASIC evaluator and handoff.
+
+## ASCII robot evasion game concept (2026-12-16)
+
+- User proposed a small turn-based game about crossing obstacle-filled maps
+  while robots advance one tile on turns when they can see the player. Each
+  map has a weapon with scarce ammo and a destination. Later maps could add
+  puzzles, traps, more ammo, and smarter robots.
+- Implemented the playable introductory map in
+  `projects/relay-station/relay-station.asm`, with controls and the launch
+  command in its README. Uses classic EX716 assembly and `screen.ld` for
+  in-place display. Four-direction steps, terrain-blocked sight, three
+  robots, the two-charge pulse pickup, capture, victory and restart work.
+- Checked both Python and native EX716 modes against a temporary gameplay
+  model in `/tmp/ex716-relay-verify.py`. Verified five scenarios covering
+  both exit routes, zero-ammo completion, hits and misses, blocked moves,
+  aiming and cancellation, empty charges, capture, restart and EOF.
+  PTY checks verified pause while idle and movement after Enter in both modes.
+- User wants passive early levels, with later robots that move while the
+  player waits and timed bridges or gates. Future work can use `event.ld`
+  repeating timers for autonomous robots and one-shot timers for terrain
+  deadlines. The first level runs from player turns only.
+
+## Relay Station diagonal controls and input modes
+
+- Added Q/E/Z/X movement and pulse directions. A diagonal spends one turn
+  and requires clear terrain on both sides of its corner. The robots still
+  take cardinal steps. K now quits, and C cancels aiming in either mode.
+- Starts in line mode and accepts command sequences on Enter. M toggles to
+  immediate character input in a terminal. M switches back without taking
+  a turn, and restart preserves the selected mode. Updated the project
+  README and the on-screen controls. Redirected input uses line mode.
+- `/tmp/ex716-relay-input.py` verified both input modes and terminal setting
+  restoration on PTYs with the Python and native engines.
+  `/tmp/ex716-relay-diag-verify.py` verified all eight directions, corner
+  blocking, a diagonal pulse hit, both exit routes, and prior error paths in
+  both engines. Later autonomous robot and terrain timers remain future work.
+
+## Relay Station diagonal corner movement
+
+- Reproduced `ddddx`: the southeast destination was clear, but a boulder
+  immediately east triggered the two-side corner check. Player movement now
+  needs a clear destination and at least one clear side. Diagonal shots and
+  robot sight still use the two-side check.
+- Updated the README. The temporary `/tmp/ex716-relay-corner-verify.py` passed
+  in both emulator engines, including `ddddx` advancing to turn 5, an open
+  destination with both sides blocked, a blocked destination, both escape
+  routes, and diagonal shots. No emulator or library changes.
+
+## Relay Station color discussion
+
+- User proposed light-green ground, dark-green or brown trees, gray
+  boulders around 65% white, red robots, and a white or yellow player.
+- Discussed xterm-256 colors supported by `screen.ld`: ground 150, trees
+  22, boulders 248 on 238, border 244 on 236, idle robots 88 and alert
+  robots 124, and player 228 on 22. Keep the existing glyphs and restrict
+  the map background to the board. Discussion only.
+
+- Planned later terrain: water `,` with gray ripples on a blue background
+  (250 on 25), walls `#`, closed and open doors `+` and `/`, and bridges
+  `=` over water. Water blocks walking but permits sight and pulses, so
+  the current shared terrain check will need separate movement and ray
+  properties. A puzzle can unlock a persistent door. A timed switch can
+  use a one-shot `event.ld` timer and a visible seconds countdown. On
+  real-time maps, poll events while waiting in either input mode. These are
+  design proposals for later levels.
+
+## Relay Station colored campaign and level selection
+
+- Implemented the ANSI 256 palette in `projects/relay-station/relay-station.asm`
+  and added Pump Yard (water and ordered consoles) and Floodgate (a timed
+  bridge/gate and autonomous pursuit every four seconds). Water blocks
+  walking but permits sight and pulses. On expiry Floodgate waits for the
+  crossing to empty before closing. `N` advances after a win, and line
+  commands `L1` through `L3` accept leading zeros.
+- Both input modes now use the same raw input stream. Line mode edits a
+  buffer and submits on Enter, allowing timer redraws mid-line without
+  losing typed commands. `event.ld` scans the project's two timer slots.
+- Fixed pickup and exit comparisons to read the selected level's tile
+  values. Walking onto `!` grants two charges on all three levels in both
+  emulator engines. Also verified a pulse crossing water, the full
+  campaign, level parsing, diagonal movement, and input switching.
+- PTY checks in both engines verified expiry while editing, an occupied
+  bridge staying open until vacated, an autonomous robot moving with the
+  player turn counter unchanged, and terminal restoration. Updated the
+  project README. Temporary harnesses are under `/tmp/ex716-relay-*`.

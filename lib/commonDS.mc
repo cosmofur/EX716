@@ -288,7 +288,21 @@ M JMPZ $$JMPZ %1
 M JMPN $$JMPN %1
 M JMPC $$JMPC %1
 M JMPO $$JMPO %1
+M SHORT_JMP $$JMP %1
+? CPU24
+M JMP `\
+  JMP_TARGET_BANK %1 ; \
+  IF_EQ {JMP_TARGET_CODE_BANK} {CURRENT_CODE_BANK} ; \
+    @SHORT_JMP %1 ; \
+  ENDBLOCK ; \
+  IF_NE {JMP_TARGET_CODE_BANK} {CURRENT_CODE_BANK} ; \
+    @FJMP {JMP_TARGET_CODE_BANK} %1 ; \
+  ENDBLOCK \
+`
+ENDBLOCK
+! CPU24
 M JMP $$JMP %1
+ENDBLOCK
 M JMPI $$JMPI %1
 M JMPS $$JMPS
 M CAST $$CAST %1
@@ -568,15 +582,46 @@ M JUGT \
 # --------------------------------------------------------------
 # CALL and Return Functions
 # --------------------------------------------------------------
+M FJMP @PUSH %1 @PUSH %2 @FJMPS
+! TAGGED_CALL_ABI
 M CALL AUTOBANK_CALL %1
-M CALLZ @PUSH $_%0_Loc @JMPZ _%0_Do @JMP _%0_After :_%0_Do @JMP %1 :_%0_Loc :_%0_After
-M CALLNZ @PUSH $_%0_Loc @JMPZ _%0_After @JMP %1 :_%0_Loc :_%0_After
+M CALLZ @PUSH $_%0_Loc @JMPZ _%0_Do @JMP _%0_After :_%0_Do @SHORT_JMP %1 :_%0_Loc :_%0_After
+M CALLNZ @PUSH $_%0_Loc @JMPZ _%0_After @SHORT_JMP %1 :_%0_Loc :_%0_After
 M CALLI @PUSH $_%0A @PUSHI %1 @JMPS :_%0A
 M CALLS @PUSH $_%0A @SWP @JMPS :_%0A  # Call 16-bit target already on stack
 
 M RET @JMPS
-M FJMP @PUSH %1 @PUSH %2 @FJMPS
 M FCALL @SGET SegCS @PUSH $_%0A @PUSH %1 @PUSH %2 @FJMPS :_%0A
+M FAR_RESUME @FJMPS
+ENDBLOCK
+
+# Opt in before including this file. Both entry paths leave PC followed by
+# a control word on the hardware stack, with the control word on top.
+? TAGGED_CALL_ABI
+M CALL `\
+  JMP_TARGET_BANK %1 ; \
+  IF_EQ {JMP_TARGET_CODE_BANK} {CURRENT_CODE_BANK} ; \
+    @PUSH $_%0_Return ; @PUSH 0 ; @SHORT_JMP %1 ; \
+  ENDBLOCK ; \
+  IF_NE {JMP_TARGET_CODE_BANK} {CURRENT_CODE_BANK} ; \
+    @PUSH $_%0_Return ; @PUSH_FAR_RETURN_BANK ; \
+    @FJMP {JMP_TARGET_CODE_BANK} %1 ; \
+  ENDBLOCK ; \
+  :_%0_Return \
+`
+M CALLZ @JMPZ _%0_Call @SHORT_JMP _%0_Done :_%0_Call @CALL %1 :_%0_Done
+M CALLNZ @JMPZ _%0_Done @CALL %1 :_%0_Done
+M CALLI @PUSH $_%0_Return @PUSH 0 @PUSHI %1 @JMPS :_%0_Return
+M CALLS @PUSH $_%0_Return @SWP @PUSH 0 @SWP @JMPS :_%0_Return
+M PUSH_FAR_RETURN_BANK @FSAV @SGET SegCS @OR 0x8000 @SWP @FLOD
+M FCALL @PUSH $_%0_Return @PUSH_FAR_RETURN_BANK @FJMP %1 %2 :_%0_Return
+M RET `\
+  @FSAV @SWP @DUP @AND 0x8000 @JMPZ _%0_Near ; \
+  @POPNULL @AND 0x00ff @SWP @FLOD @SWP @FJMPS ; \
+  :_%0_Near @POPNULL @POPNULL @FLOD @JMPS \
+`
+M FAR_RESUME @RET
+ENDBLOCK
 
 # Far wrappers temporarily keep their two-word return pair on the software
 # stack so an ordinary local implementation can return values on the hardware
@@ -601,7 +646,7 @@ M FRET `\
  @PUSHII __SS_ROOT_FAR_SP ; @INC2I __SS_ROOT_FAR_SP ; \
  @PUSHII __SS_ROOT_FAR_SP ; @INC2I __SS_ROOT_FAR_SP ; \
  @PUSHI __SS_ROOT_SAVED_ES ; @PUSHI __SS_ROOT_SAVED_DS ; \
- @SSET SegDS ; @SSET SegES ; @FJMPS \
+ @SSET SegDS ; @SSET SegES ; @FAR_RESUME \
 `
 
 # Defines a public far entry named %1 followed by a near-call implementation

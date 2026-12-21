@@ -162,8 +162,9 @@ G ActiveEventTable
 # This function sets the ActiveEventTable
 @FUNCTION EventSetActive
 :EventSetActive
-@SWP
+@POPI2 MacTmp1 MacTmp2
 @POPI ActiveEventTable
+@PUSHI2 MacTmp2 MacTmp1
 @RET
 @ENDFUNCTION
 ##########################################
@@ -171,8 +172,9 @@ G ActiveEventTable
 # Queries what the current ActiveEventTable is.
 @FUNCTION EventGetActive
 :EventGetActive
+@POPI2 MacTmp1 MacTmp2
 @PUSHI ActiveEventTable
-@SWP
+@PUSHI2 MacTmp2 MacTmp1
 @RET
 @ENDFUNCTION
 

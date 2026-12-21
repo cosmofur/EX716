@@ -44,6 +44,45 @@ python3 cpu24.py program.exc
 An EXC01 file contains no source map or symbols, so source-level debugger
 features are available only when running the assembly source.
 
+## EXC02 relocatable executables
+
+Use `--relocatable` to assemble and write an EXC02 file. The host `cpu24.py`
+loader can place the same file at different byte offsets without reassembling.
+
+```text
+python3 cpu24.py --relocatable program.asm
+python3 cpu24.py --load-offset 0x0400 program.exc
+```
+
+The loader defaults to offset zero. A nonzero offset shifts all payloads by
+that amount within their declared Memory Segments and adds it to the entry PC.
+CS, DS, and ES keep their existing bank numbers. A payload must still fit in
+its 64 KiB bank, including its sector padding. The loader rejects nonzero
+offsets for EXC01 files, which carry no fixups.
+
+EXC02 changes the magic to `EXC02` and adds a four-byte relocation count
+after the existing descriptor table, before the message. At most 124 segment
+descriptors fit. The relocation table starts at sector 1 and is zero-padded
+to a sector boundary. The existing segment payloads follow it in descriptor
+order. Each relocation record is five bytes and uses little-endian fields.
+
+| Record offset | Size | Meaning |
+|---:|---:|---|
+| 0 | 1 | Descriptor index containing the word to patch |
+| 1 | 2 | Byte offset of that word within its payload |
+| 3 | 1 | Target descriptor index whose load base is added |
+| 4 | 1 | Kind 0 for a 16-bit address, kind 1 for a near branch operand |
+
+The assembler records 16-bit label operands, including forward references,
+address aliases defined with `=`, and stored pointers. Plain numbers and
+same-segment label differences remain constant. A kind 1 relocation requires
+the same source and target descriptor. A far jump can use a kind 0 relocation
+for its offset word because the current placement option keeps its bank
+unchanged. Address-bearing byte and 32-bit fields and `.DATACOPY` are outside
+this format version. Keep relocatable operands symbolic when writing macros.
+
+The native DiskOS loader below accepts EXC01 only.
+
 ## Native DiskOS exec
 
 `lib/exec.ld` provides a destructive native loader and a launcher-oriented

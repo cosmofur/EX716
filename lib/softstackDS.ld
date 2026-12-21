@@ -25,6 +25,10 @@ G __DSS_StackError
 ::__DSS_MAGIC DSS_MAGIC_VALUE
 ::DSSInitDS 0
 ::DSSInitES 0
+? TAGGED_CALL_ABI
+::__DSS_RETURN_PC 0
+::__DSS_RETURN_CONTROL 0
+ENDBLOCK
 ENDBLOCK
 ! CPU24_SEGMENTED
 :__DSS_TOP 0xfff0
@@ -83,8 +87,36 @@ M DSSInitLegacy `\
   @PUSH DSS_MAGIC_VALUE ; @POPI __DSS_MAGIC \
 `
 
+! TAGGED_CALL_ABI
 M DSSPushReturn @CALL __DSS_MOVE_HW_SS
 M DSSPopReturn @CALL __DSS_MOVE_SS_HW
+ENDBLOCK
+? TAGGED_CALL_ABI
+# Check room for the complete return record before moving either word.
+M DSSPushReturn `\
+  @DSSEnterStackSegment ; \
+  @PUSHI __DSS_SP ; @SUB 4 ; \
+  @IF_ULT_V __DSS_BOTTOM ; @POPNULL ; @JMP __DSS_StackError ; @ENDIF ; \
+  @POPNULL ; \
+  @DEC2I __DSS_SP ; @POPII __DSS_SP ; \
+  @DEC2I __DSS_SP ; @POPII __DSS_SP ; \
+  @DSSLeaveStackSegment \
+`
+M DSSPopReturn `\
+  @DSSEnterStackSegment ; \
+  @PUSHI __DSS_SP ; @ADD 2 ; \
+  @IF_UGT_V __DSS_TOP ; @POPNULL ; @JMP __DSS_StackError ; @ENDIF ; \
+  @POPNULL ; \
+  @PUSHII __DSS_SP ; @INC2I __DSS_SP ; \
+  @PUSHII __DSS_SP ; @INC2I __DSS_SP ; \
+  @DSSLeaveStackSegment \
+`
+ENDBLOCK
+
+# These leaf helpers hold the return record only while DS is set to the
+# stack bank. They make no calls before restoring it.
+M DSSSaveHelperReturn @POPI __DSS_RETURN_CONTROL @POPI __DSS_RETURN_PC
+M DSSRestoreHelperReturn @PUSHI __DSS_RETURN_PC @PUSHI __DSS_RETURN_CONTROL
 M DSSPushHW @CALL __DSS_MOVE_HW_SS
 M DSSPopHW @CALL __DSS_MOVE_SS_HW
 M DSSPushLocalI @PUSHI %1 @CALL __DSS_MOVE_HW_SS
@@ -160,9 +192,17 @@ M EndLocals @DSSEndLocals
    @JMP __DSS_StackError
 @ENDIF
 @POPNULL
+? TAGGED_CALL_ABI
+@DSSSaveHelperReturn
+ENDBLOCK
+! TAGGED_CALL_ABI
 @SWP
+ENDBLOCK
 @DEC2I __DSS_SP
 @POPII __DSS_SP
+? TAGGED_CALL_ABI
+@DSSRestoreHelperReturn
+ENDBLOCK
 @DSSLeaveStackSegment
 @RET
 @ENDFUNCTION
@@ -176,9 +216,17 @@ M EndLocals @DSSEndLocals
    @JMP __DSS_StackError
 @ENDIF
 @POPNULL
+? TAGGED_CALL_ABI
+@DSSSaveHelperReturn
+ENDBLOCK
 @PUSHII __DSS_SP
 @INC2I __DSS_SP
+? TAGGED_CALL_ABI
+@DSSRestoreHelperReturn
+ENDBLOCK
+! TAGGED_CALL_ABI
 @SWP
+ENDBLOCK
 @DSSLeaveStackSegment
 @RET
 @ENDFUNCTION
@@ -192,8 +240,16 @@ M EndLocals @DSSEndLocals
    @JMP __DSS_StackError
 @ENDIF
 @POPNULL
+? TAGGED_CALL_ABI
+@DSSSaveHelperReturn
+ENDBLOCK
 @PUSHII __DSS_SP
+? TAGGED_CALL_ABI
+@DSSRestoreHelperReturn
+ENDBLOCK
+! TAGGED_CALL_ABI
 @SWP
+ENDBLOCK
 @DSSLeaveStackSegment
 @RET
 @ENDFUNCTION
@@ -223,15 +279,25 @@ M EndLocals @DSSEndLocals
 @PUSHI DSSInitES @PUSH __SS_ROOT_SAVED_ES @ESO @POPS
 @PUSH DSS_MAGIC_VALUE @PUSH __SS_ROOT_MAGIC @ESO @POPS
 @PUSHI DSSInitDS @SSET SegDS
+? TAGGED_CALL_ABI
+@DSSSaveHelperReturn
+ENDBLOCK
+! TAGGED_CALL_ABI
 @SWP
+ENDBLOCK
 @POPI __DSS_BOTTOM
+! TAGGED_CALL_ABI
 @SWP
+ENDBLOCK
 @SUB 2
 @POPI __DSS_TOP
 @MV2V __DSS_TOP __DSS_SP
 @INC2I __DSS_SP
 @PUSH DSS_MAGIC_VALUE
 @POPI __DSS_MAGIC
+? TAGGED_CALL_ABI
+@DSSRestoreHelperReturn
+ENDBLOCK
 @PUSHI DSSInitES @SSET SegES
 @RET
 @ENDFUNCTION

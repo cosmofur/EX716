@@ -48,6 +48,21 @@ ENDBLOCK
 ? DEBUGSCREEN
    "<ESC>[" $$0
 ENDBLOCK
+? TAGGED_CALL_ABI
+M WinSaveLeafReturn @POPI2 MacTmp1 MacTmp2
+M WinRestoreLeafReturn @PUSHI2 MacTmp2 MacTmp1
+ENDBLOCK
+! TAGGED_CALL_ABI
+M WinSaveLeafReturn @POPI MacTmp1
+M WinRestoreLeafReturn @PUSHI MacTmp1
+ENDBLOCK
+# Keep the escape sequence with the code that prints it in segmented mode.
+? DEBUGSCREEN
+M WinCursorPrefix @PRT "<ESC>["
+ENDBLOCK
+! DEBUGSCREEN
+M WinCursorPrefix @PRT "\e["
+ENDBLOCK
 # ----------------------------------------------------------------------
 # Function: WinEraseScrollback
 # Purpose: Clear any scroll back data out of buffer
@@ -86,12 +101,12 @@ ENDBLOCK
 # ----------------------------------------------------------------------
 @FUNCTION WinCursor
 :WinCursor
-@SWP
-@PRTS CISCODE @PRTTOP @POPNULL
+@WinSaveLeafReturn
+@WinCursorPrefix @PRTTOP @POPNULL
 @PRT ";"
-@SWP
 @PRTTOP @POPNULL
 @PRT "H"
+@WinRestoreLeafReturn
 @RET
 @ENDFUNCTION
 
@@ -548,10 +563,11 @@ ENDBLOCK
 # Function WinNorth()
 @FUNCTION WinNorth
 :WinNorth
-@SWP
-@PRTS CISCODE
+@WinSaveLeafReturn
+@WinCursorPrefix
 @PRTTOP @POPNULL
 @PRT "A"
+@WinRestoreLeafReturn
 @RET
 # --
 @ENDFUNCTION
@@ -567,10 +583,11 @@ ENDBLOCK
 # Function WinSouth()
 @FUNCTION WinSouth
 :WinSouth
-@SWP
-@PRTS CISCODE
+@WinSaveLeafReturn
+@WinCursorPrefix
 @PRTTOP @POPNULL
 @PRT "B"
+@WinRestoreLeafReturn
 @RET
 # --
 @ENDFUNCTION
@@ -586,10 +603,11 @@ ENDBLOCK
 # Function WinEast()
 @FUNCTION WinEast
 :WinEast
-@SWP
-@PRTS CISCODE
+@WinSaveLeafReturn
+@WinCursorPrefix
 @PRTTOP @POPNULL
 @PRT "C"
+@WinRestoreLeafReturn
 @RET
 # --
 @ENDFUNCTION
@@ -605,10 +623,11 @@ ENDBLOCK
 # Function WinWest()
 @FUNCTION WinWest
 :WinWest
-@SWP
-@PRTS CISCODE
+@WinSaveLeafReturn
+@WinCursorPrefix
 @PRTTOP @POPNULL
 @PRT "D"
+@WinRestoreLeafReturn
 @RET
 # --
 @ENDFUNCTION

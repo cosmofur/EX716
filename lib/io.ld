@@ -12,39 +12,27 @@ G StrReadToChar
 #
 @FUNCTION StrReadToChar
 :StrReadToChar
-   @POPI SRCReturn
+   @PUSHRETURN
    @POPI SRCLimit
    @POPI SRCChar
    @POPI SRCStrPtr
-   @MA2V 0 SRCReadCH
-   @PUSH 0 @POPII SRCStrPtr   # Initilize StrPtr to empty string
-   @PUSH SRCLimit
-   @WHILE_NOTZERO
-      @SUB 1 @POPI SRCLimit
-      @READC SRCReadCH
-      @PUSHI SRCReadCH @AND 0xff @POPI SRCReadCH
-      @PUSHI SRCStrPtr
-      @PUSHI SRCReadCH
-      @CALL strcat
-      @PUSHI SRCLimit
-      @IF_EQ_VV SRCReadCH SRCChar
-         @POPNULL
-         @PUSH 0
-      @ELSE
-         @IF_EQ_AV 0 SRCLimit
-             @POPNULL
-             @PUSH 0
-         @ENDIF
-      @ENDIF
-   @ENDWHILE
-   @POPNULL
-   @PUSHI SRCReturn
+   @PUSH 0 @POPII SRCStrPtr
+:SRCReadNext
+   @PUSHI SRCLimit @CMP 0 @POPNULL @JMPZ SRCDone
+   @READC SRCReadCH
+   @PUSHI SRCReadCH @AND 0xff00 @CMP 0 @POPNULL @JMPNZ SRCDone
+   # A word store appends the character and writes the next terminator.
+   @PUSHI SRCReadCH @AND 0xff @POPII SRCStrPtr
+   @INCI SRCStrPtr @DECI SRCLimit
+   @PUSHI SRCReadCH @CMPI SRCChar @POPNULL @JMPNZ SRCReadNext
+:SRCDone
+   @POPRETURN
    @RET
-:SRCReturn 0
-:SRCLimit 0
-:SRCChar 0
-:SRCStrPtr 0
-:SRCReadCH 0 0  # Note we reserver 4 bytes ReadCH because READC might return small strings
+@ENDFUNCTION
+::SRCLimit 0
+::SRCChar 0
+::SRCStrPtr 0
+::SRCReadCH 0
 ENDBLOCK
 @SIZESINCE
 ENDBLOCK

@@ -181,6 +181,7 @@ COMMAND_SPEC = {
     ".DATACOPY": {"arity":1,"arg_kind":["word"]},
     ".AUTO_BANK": {"arity":1,"arg_kind":["word"]},
     "AUTOBANK_CALL": {"arity":1,"arg_kind":["word"]},
+    "JMP_TARGET_BANK": {"arity":1,"arg_kind":["word"]},
     "AUTOBANK_FUNCTION_BEGIN": {"arity":1,"arg_kind":["word"]},
     "AUTOBANK_FUNCTION_END": {"arity":1,"arg_kind":["word"]},
     ":": {"arity":-1,"arg_kind":["word"]},
@@ -188,7 +189,7 @@ COMMAND_SPEC = {
     }
 
 CPU24_ASSEMBLER_COMMANDS = {
-    ".CODE", ".DATACOPY", ".AUTO_BANK", "AUTOBANK_CALL",
+    ".CODE", ".DATACOPY", ".AUTO_BANK", "AUTOBANK_CALL", "JMP_TARGET_BANK",
     "AUTOBANK_FUNCTION_BEGIN", "AUTOBANK_FUNCTION_END",
 }
 if CPU_PROFILE != "cpu24":
@@ -316,6 +317,7 @@ class ForwardRef:
     delta: int = 0
     file: str=""
     line:int | None=None
+    relocation_addends: tuple = ()
     
 
 def record_symbol_use(context, sym, addr, file=None, line=None):
@@ -347,7 +349,13 @@ class AssemblerContext:
         self.CodeSegment = 0
         self.CodeAddresses = {0: 0}
         self.CodeLabelBanks = {}
+        self.PreviousCodeLabelBanks = {}
+        self.JumpBankReferences = []
         self.DataLabelBanks = {}
+        self.RelocatableOutput = False
+        self.RelocatableSymbols = {}
+        self.ImageRelocations = {}
+        self.RelocationNearBranches = set()
         self.DEFMEMSIZE = MAXPHYSMEM if CPU_PROFILE == "cpu24" else 0x10000
         self.InitialDS = 0
         self.DataCopyBank = None
@@ -944,6 +952,37 @@ def validatestr(instr, typecode):
     return (int(instr, 0))
 
 LocVarHist = {}
+ActiveLabelHistoryUndoLog = None
+
+
+class LabelHistoryUndoLog:
+    """Record only label-history changes made by one tentative function."""
+
+    def __init__(self):
+        self.initial_lengths = {}
+        self.closed_ranges = {}
+
+    def record_append(self, name, history):
+        self.initial_lengths.setdefault(name, len(history))
+
+    def record_close(self, name, index, old_end):
+        self.closed_ranges.setdefault((name, index), old_end)
+
+    def rollback(self):
+        global LocVarHist
+
+        for (name, index), old_end in reversed(tuple(self.closed_ranges.items())):
+            history = LocVarHist.get(name)
+            if history is not None and index < len(history):
+                history[index]["end"] = old_end
+
+        for name, initial_length in self.initial_lengths.items():
+            history = LocVarHist.get(name)
+            if history is None:
+                continue
+            del history[initial_length:]
+            if not history:
+                del LocVarHist[name]
 
 
 
@@ -953,20 +992,27 @@ LocVarHist = {}
 
 
 def UpdateVarHistory(varname, value, address):
-    global LocVarHist
+    global LocVarHist, ActiveLabelHistoryUndoLog
 
     address = int(address)
     value = int(value)
 
     history = LocVarHist.setdefault(varname, [])
+    if ActiveLabelHistoryUndoLog is not None:
+        ActiveLabelHistoryUndoLog.record_append(varname, history)
 
     # Lifetimes are scoped to one code bank. Close only the latest open
     # definition in this bank; an offset in another CS is unrelated.
     bank = address >> 16
-    for previous in reversed(history):
+    for index in range(len(history) - 1, -1, -1):
+        previous = history[index]
         if (previous["start"] >> 16) != bank:
             continue
         if previous.get("end") == ((bank << 16) | 0xffff):
+            if ActiveLabelHistoryUndoLog is not None:
+                ActiveLabelHistoryUndoLog.record_close(
+                    varname, index, previous.get("end")
+                )
             previous["end"] = address - 1
         break
 
@@ -1085,6 +1131,8 @@ def handle_data_label(line, filename, context, CPU):
             else workingaddress
         )
         context.FileLabels[sym] = logical_address
+        if context.RelocatableOutput:
+            context.RelocatableSymbols[sym] = workingaddress >> 16
         if context.DataSegment != -1:
             context.DataLabelBanks[sym] = context.DataSegment
         context.DefinedSymbols.add(sym)
@@ -1127,6 +1175,7 @@ def handle_data_label(line, filename, context, CPU):
             )
         rest = rest[count_used:].lstrip()
 
+    source_initializer = initializer
     initializer = expand_brace_refs(
         initializer, filename, context, CPU, preserve_unresolved=True
     )
@@ -1135,7 +1184,8 @@ def handle_data_label(line, filename, context, CPU):
     try:
         for _ in range(repeat):
             workingaddress = DecodeStr(
-                initializer, workingaddress, CPU, False, context
+                initializer, workingaddress, CPU, False, context,
+                source_expression=source_initializer,
             )
     finally:
         context.EmittingData = old_emitting_data
@@ -1448,6 +1498,10 @@ class microcpu:
             FileLineData.add_entry(src_file, src_line, location)
 
         if context is not None:
+            if context.RelocatableOutput:
+                context.ImageRelocations.pop(location, None)
+                context.ImageRelocations.pop(location - 1, None)
+                context.RelocationNearBranches.discard(location)
             if context.EmittingData:
                 context.DataByteLocations.add(int(location))
             else:
@@ -4394,7 +4448,47 @@ def macro_stack_value(which):
     return ""
 
 
-def DecodeStr(instr, curaddress, CPU, JUSTRESULT, context: AssemblerContext):
+def relocation_terms(expression, context):
+    """Return the signed segment bases in an expression with known symbols."""
+    _, base, modifiers = parse_expression(expression)
+    operands = [("+", base)]
+    operands.extend((term[0], term[1:]) for term in modifiers)
+    terms = []
+    for operator, token in operands:
+        name = token.strip().removeprefix("{").removesuffix("}")
+        if not name:
+            continue
+        symbol = name
+        if name not in context.FileLabels and name not in context.GlobeLabels:
+            symbol = IsLocalVar(name, context)
+        bank = context.RelocatableSymbols.get(symbol)
+        if bank is None:
+            continue
+        if name in context.MacroData:
+            try:
+                int(str(context.MacroData[name]), 0)
+            except ValueError:
+                pass
+            else:
+                continue
+        terms.append((-1 if operator == "-" else 1, bank))
+    return tuple(terms)
+
+
+def relocation_target_bank(terms, CPU):
+    coefficients = {}
+    for sign, bank in terms:
+        coefficients[bank] = coefficients.get(bank, 0) + sign
+    bases = [(bank, count) for bank, count in coefficients.items() if count]
+    if not bases:
+        return None
+    if len(bases) == 1 and bases[0][1] == 1:
+        return bases[0][0]
+    CPU.raiseerror("Relocatable address must depend on one positive segment base")
+
+
+def DecodeStr(instr, curaddress, CPU, JUSTRESULT, context: AssemblerContext,
+              source_expression=None):
 
     # Direct string handling (base case, no parsing)
     if ((instr.startswith('"') and instr.endswith('"')) or (instr.startswith("'") and instr.endswith("'"))) and not JUSTRESULT:
@@ -4412,6 +4506,9 @@ def DecodeStr(instr, curaddress, CPU, JUSTRESULT, context: AssemblerContext):
     # Parse expression
     #----------------------------------------
     prefix, base_token, modifiers = parse_expression(instr)
+    terms = ()
+    if context.RelocatableOutput and not JUSTRESULT:
+        terms = relocation_terms(source_expression or instr, context)
 
     #----------------------------------------
     # Detect deferred label + delta case
@@ -4451,6 +4548,7 @@ def DecodeStr(instr, curaddress, CPU, JUSTRESULT, context: AssemblerContext):
                     delta=delta,
                     file=context.ActiveFile,
                     line=context.FileLineNum,
+                    relocation_addends=terms,
                 )
             )
             
@@ -4514,6 +4612,9 @@ def DecodeStr(instr, curaddress, CPU, JUSTRESULT, context: AssemblerContext):
     # $$$ => long (32bit)
     # $ or none => word (16 bit, default)
     assert prefix in ('', '$', '$$', '$$$'), f"Unexpected size prefix: {prefix}"
+    target_bank = relocation_target_bank(terms, CPU) if terms else None
+    if target_bank is not None and prefix not in ('', '$'):
+        CPU.raiseerror("Relocatable addresses must be emitted as 16-bit words")
 
     if prefix == '$$':
         CPU.insertbyte(curaddress, result & 0xff, context)
@@ -4529,6 +4630,8 @@ def DecodeStr(instr, curaddress, CPU, JUSTRESULT, context: AssemblerContext):
     else:  # default or $
         CPU.insertbyte(curaddress, result & 0xff, context)
         CPU.insertbyte(curaddress+1, (result >> 8)  & 0xff, context)        
+        if target_bank is not None:
+            context.ImageRelocations[curaddress] = target_bank
         curaddress += 2
 
     if context.highwater < curaddress:
@@ -5178,16 +5281,20 @@ def auto_bank_context_snapshot(context):
     return {
         key: copy.deepcopy(value)
         for key, value in context.__dict__.items()
-        if key not in {"CommandTape", "CommandPosition", "AutoBankCapture"}
+        if key not in {"CommandTape", "CommandPosition", "AutoBankCapture",
+                       "PreviousCodeLabelBanks", "JumpBankReferences"}
     }
 
 
 def restore_auto_bank_checkpoint(transaction, CPU, context):
     """Restore a failed tentative function without flattening label history."""
-    global FileLineData, LocVarHist, UniqueID
+    global FileLineData, LocVarHist, UniqueID, ActiveLabelHistoryUndoLog
 
     tape = context.CommandTape
     position = context.CommandPosition
+    previous_code_banks = context.PreviousCodeLabelBanks
+    jump_references = context.JumpBankReferences
+    del jump_references[transaction["jump_reference_start"]:]
     # The function's transaction snapshot was taken at its opening command,
     # but the outer source reader has advanced through the complete function
     # before a failed tentative placement is rolled back.  Its physical line
@@ -5201,10 +5308,15 @@ def restore_auto_bank_checkpoint(transaction, CPU, context):
     context.CommandTape = tape
     context.CommandPosition = position
     context.AutoBankCapture = None
+    context.PreviousCodeLabelBanks = previous_code_banks
+    context.JumpBankReferences = jump_references
     context.FileLineNum = outer_file_line_num
     context.ActiveFile = outer_active_file
     context.ActiveResolvedFile = outer_active_resolved_file
-    LocVarHist = copy.deepcopy(transaction["label_history"])
+    label_history_log = transaction.get("label_history_log")
+    if label_history_log is not None:
+        label_history_log.rollback()
+    ActiveLabelHistoryUndoLog = None
     # The first placement may have emitted source-address mappings before it
     # overflowed.  They describe discarded bytes, so do not leave them in the
     # debugger after replaying the function in its final bank.
@@ -5227,7 +5339,7 @@ def restore_auto_bank_checkpoint(transaction, CPU, context):
 
 def assemble_auto_bank_function(transaction, CPU, context):
     """Tentatively assemble one captured function, relocating it on overflow."""
-    global UniqueID
+    global UniqueID, ActiveLabelHistoryUndoLog
 
     def assemble_in(bank, offset):
         old_capture = context.AutoBankCaptureEnabled
@@ -5277,7 +5389,14 @@ def assemble_auto_bank_function(transaction, CPU, context):
     start_bank = transaction["bank"]
     start_offset = transaction["offset"]
     usable_end = 0x10000 - context.AutoBankVeneerBytes
-    size = assemble_in(start_bank, start_offset)
+    label_history_log = LabelHistoryUndoLog()
+    transaction["label_history_log"] = label_history_log
+    ActiveLabelHistoryUndoLog = label_history_log
+    try:
+        size = assemble_in(start_bank, start_offset)
+    except BaseException:
+        ActiveLabelHistoryUndoLog = None
+        raise
     if (context.AutoBankOverflow or
             start_offset + size > usable_end):
         restore_auto_bank_checkpoint(transaction, CPU, context)
@@ -5299,16 +5418,43 @@ def assemble_auto_bank_function(transaction, CPU, context):
             )
         start_bank = next_bank
         start_offset = 0
+    else:
+        # The tentative placement fit. Its label changes are now permanent.
+        ActiveLabelHistoryUndoLog = None
 
-    context.AutoBankFunctions[transaction["name"]] = {
-        "bank": start_bank,
-        "data_bank": context.DataSegment,
-        "offset": start_offset,
-        "size": size,
-        "tape_start": transaction["tape_start"],
-        "tape_end": transaction["tape_end"],
-    }
-    context.AutoBankFunctionHistory.append(context.AutoBankFunctions[transaction["name"]])
+    function_name = transaction["name"]
+    function_symbol = IsLocalVar(function_name, context)
+    symbol_bank = context.CodeLabelBanks.get(function_symbol)
+    symbol_offset = context.FileLabels.get(
+        function_symbol, context.GlobeLabels.get(function_name)
+    )
+    previous_function = context.AutoBankFunctions.get(function_name)
+
+    # A conditionally omitted/empty duplicate definition can be captured in a
+    # later bank without emitting its label or body. Do not let that empty
+    # placement replace the real function's bank metadata.
+    if (size == 0 and previous_function is not None and
+            previous_function.get("size", 0) > 0 and
+            symbol_bank == previous_function.get("bank")):
+        function_info = previous_function
+    else:
+        function_info = {
+            "bank": start_bank,
+            "data_bank": context.DataSegment,
+            "offset": start_offset,
+            "size": size,
+            "tape_start": transaction["tape_start"],
+            "tape_end": transaction["tape_end"],
+        }
+        # The emitted label is authoritative. A stale/empty transaction must
+        # never publish a different bank from the symbol calls will resolve.
+        if symbol_bank is not None and symbol_bank != start_bank:
+            function_info["bank"] = symbol_bank
+            if symbol_offset is not None:
+                function_info["offset"] = Str2Word(symbol_offset)
+
+    context.AutoBankFunctions[function_name] = function_info
+    context.AutoBankFunctionHistory.append(function_info)
 
 
 def loadfile(filename, offset, CPU, LorgFlag, LocalID, context: AssemblerContext,
@@ -5413,9 +5559,9 @@ def loadfile(filename, offset, CPU, LorgFlag, LocalID, context: AssemblerContext
                         "bank": bank,
                         "offset": context.address & 0xffff,
                         "tape_start": context.CommandPosition,
+                        "jump_reference_start": len(context.JumpBankReferences),
                         "commands": [clone_source_command(cmd)],
                         "context_state": auto_bank_context_snapshot(context),
-                        "label_history": copy.deepcopy(LocVarHist),
                         "file_line_addresses": set(FileLineData.address_map),
                         "unique_id": UniqueID,
                         "memory_start": memory_start,
@@ -5743,6 +5889,8 @@ def execute_assembler_command(cmd, CPU, context):
 
         context.FileLabels[newitem] = SrcVal
         context.CodeLabelBanks[newitem] = context.CodeSegment
+        if context.RelocatableOutput:
+            context.RelocatableSymbols[newitem] = context.CodeSegment
         context.DefinedSymbols.add(newitem)
 
         if DestKey in context.GlobalDeclarations:
@@ -5794,6 +5942,13 @@ def execute_assembler_command(cmd, CPU, context):
 
         newitem = IsLocalVar(DestKey, context)
         context.FileLabels[newitem] = value
+        if context.RelocatableOutput:
+            terms = relocation_terms(expanded_expr[:expr_used], context)
+            bank = relocation_target_bank(terms, CPU)
+            if bank is None:
+                context.RelocatableSymbols.pop(newitem, None)
+            else:
+                context.RelocatableSymbols[newitem] = bank
         context.DefinedSymbols.add(newitem)
         UpdateVarHistory(newitem, value, context.address)
 
@@ -6035,6 +6190,28 @@ def execute_assembler_command(cmd, CPU, context):
         context.AutoBankFunctionHistory.append(active)
         context.AutoBankActiveFunction = None
         return expanded_rest[used:].lstrip()
+    elif key == "JMP_TARGET_BANK":
+        target, used = nextwordplus(rest)
+        if not target:
+            CPU.raiseerror(f"JMP_TARGET_BANK missing target {filename}:{cmd.line_num}")
+        target = expand_brace_refs(target, filename, context, CPU)
+        _, name, _ = parse_expression(target)
+        source_bank = context.CodeSegment
+        target_bank = source_bank
+        # Numeric offsets and numeric macro operands are relative to CS.
+        # Only symbols with a code label can require a different bank.
+        if name and name not in context.MacroData:
+            symbol = IsLocalVar(name, context)
+            current = context.CodeLabelBanks
+            previous = context.PreviousCodeLabelBanks
+            target_bank = current.get(name, current.get(
+                symbol, previous.get(name, previous.get(symbol, source_bank))
+            ))
+            context.JumpBankReferences.append((name, symbol, source_bank, target_bank))
+        context.MacroData["JMP_TARGET_CODE_BANK"] = str(target_bank)
+        context.MacroPCount["JMP_TARGET_CODE_BANK"] = 0
+        return rest[used:].lstrip()
+
     elif key == "AUTOBANK_CALL":
         target, used = nextword(rest)
         if not target:
@@ -6063,7 +6240,7 @@ def execute_assembler_command(cmd, CPU, context):
         # generation retargets same-bank calls directly, so this does not
         # consume tail space for ordinary local calls.
         if not context.AutoBank:
-            return (f"@PUSH ${return_label} ; @JMP {target} ; "
+            return (f"@PUSH ${return_label} ; $$JMP {target} ; "
                     f":{return_label} " + rest[used:].lstrip())
 
         target_symbol = IsLocalVar(target, context)
@@ -6085,7 +6262,7 @@ def execute_assembler_command(cmd, CPU, context):
             "source_line": (getattr(context, "CurrentSourceLine", 0) or
                             context.FileLineNum),
         })
-        return (f"@PUSH ${return_label} ; @JMP {veneer} ; "
+        return (f"@PUSH ${return_label} ; $$JMP {veneer} ; "
                 f":{return_label} " + rest[used:].lstrip())
     elif key == "D":
         origfilename, used = nextword(rest)
@@ -6101,7 +6278,9 @@ def execute_assembler_command(cmd, CPU, context):
         try:
             newfilename = FilterLibrary(origfilename, context)
         
-            new_local_id = f"{context.UniqueLineNum}:{newfilename}"
+            # The temporary filename changes when jump layout is replayed.
+            local_source = origfilename if CPU_PROFILE == "cpu24" else newfilename
+            new_local_id = f"{context.UniqueLineNum}:{local_source}"
 
             context.highaddress = context.address = loadfile(
                 newfilename,
@@ -6313,7 +6492,8 @@ def execute_assembler_command(cmd, CPU, context):
                 context.dataaddress,
                 CPU,
                 False,
-                context
+                context,
+                source_expression=raw_key,
             )
 
             context.ExpectData -= context.dataaddress - prevval
@@ -6336,13 +6516,18 @@ def execute_assembler_command(cmd, CPU, context):
                 preserve_unresolved=True,
                 )
             dprint(DBG_INTERNAL,f"[RAW BRACE] {raw_key!r} -> {key!r}")
+            address = context.address
             context.address = DecodeStr(
                 key,
                 context.address,
                 CPU,
                 False,
-                context
+                context,
+                source_expression=raw_key,
             )
+            if context.RelocatableOutput and key in (
+                    "$$JMP", "$$JMPZ", "$$JMPN", "$$JMPC", "$$JMPO"):
+                context.RelocationNearBranches.add(address)
             if context.address > context.codehighaddress:
                 context.codehighaddress = context.address
             if context.dataaddress > context.highaddress:
@@ -6365,12 +6550,14 @@ def emit_auto_bank_veneers(context, CPU):
         target = relocation["target"]
         target_symbol = relocation.get("target_symbol", target)
         target_info = context.AutoBankFunctions.get(target)
-        target_bank = (
-            target_info["bank"] if target_info is not None else
-            context.CodeLabelBanks.get(
-                target_symbol, context.CodeLabelBanks.get(target)
-            )
+        # Resolve from the final emitted code label first. Function placement
+        # metadata can have duplicate/empty definitions; it must not turn a
+        # cross-bank call into a near jump in the caller's bank.
+        target_bank = context.CodeLabelBanks.get(
+            target_symbol, context.CodeLabelBanks.get(target)
         )
+        if target_bank is None and target_info is not None:
+            target_bank = target_info["bank"]
 
         if target_bank == relocation["source_bank"]:
             # The call site was initially assembled as a jump to a veneer so
@@ -6409,15 +6596,16 @@ def emit_auto_bank_veneers(context, CPU):
         bank_lines = veneer_lines.setdefault(source_bank, [])
         bank_lines.append((f":{veneer}", source))
         key = re.sub(r"[^A-Za-z0-9_]", "_", target)
-        target_bank = (
-            target_info["bank"] if target_info is not None else
-            context.CodeLabelBanks.get(target_symbol, context.CodeLabelBanks.get(target))
+        target_bank = context.CodeLabelBanks.get(
+            target_symbol, context.CodeLabelBanks.get(target)
         )
+        if target_bank is None and target_info is not None:
+            target_bank = target_info["bank"]
         if target_bank is None:
             # Some library-scoped forward references have no published code
             # bank at this point.  Retain the historical direct near jump for
             # those until their placement metadata can be published.
-            bank_lines.append((f"@JMP {target_symbol}", source))
+            bank_lines.append((f"$$JMP {target_symbol}", source))
             continue
         far_entry = f"__AB_ENTRY_{target_bank}_{key}"
         far_entries[(target_bank, target_symbol)] = far_entry
@@ -6431,17 +6619,25 @@ def emit_auto_bank_veneers(context, CPU):
             ("@FJMPS", source),
         ))
 
+    return_sources = {}
     for (target_bank, target_symbol), far_entry in sorted(far_entries.items()):
         origin = next(
             origin for key, origin in veneer_origins.items()
             if key[1] == target_symbol
         )
         source = veneer_source(origin)
-        key = re.sub(r"[^A-Za-z0-9_]", "_", target_symbol)
-        near_return = f"__AB_ENTRY_RETURN_{target_bank}_{key}"
+        near_return = f"__AB_ENTRY_RETURN_{target_bank}"
+        return_sources.setdefault(target_bank, source)
         veneer_lines.setdefault(target_bank, []).extend((
             (f":{far_entry}", source), ("@FENTER", source),
-            (f"@PUSH ${near_return}", source), (f"@JMP {target_symbol}", source),
+            (f"@PUSH ${near_return}", source), (f"$$JMP {target_symbol}", source),
+        ))
+
+    # FRET uses the saved frame to select the caller. Its code is identical
+    # for every callee in the bank, so they can all return through one copy.
+    for target_bank, source in return_sources.items():
+        near_return = f"__AB_ENTRY_RETURN_{target_bank}"
+        veneer_lines[target_bank].extend((
             (f":{near_return}", source), ("@FRET", source),
         ))
 
@@ -6520,10 +6716,18 @@ def resolve_all_forward_references(context, CPU):
     if CPU_PROFILE == "cpu24":
         # Publish independent logical high-water marks for code and fixed data.
         # END__ remains the legacy spelling for code end; __CEND is its DS alias.
-        code_end = max(context.codehighaddress, context.address) & 0xffff
+        code_end_address = max(context.codehighaddress, context.address)
+        code_end = code_end_address & 0xffff
         data_end = context.dataaddress & 0xffff if context.DataSegment != -1 else code_end
         end_symbols = (("END__", code_end), ("__CEND", code_end),
                        ("__DEND", data_end))
+        if context.RelocatableOutput:
+            code_bank = code_end_address >> 16
+            context.RelocatableSymbols.update({
+                "END__": code_bank,
+                "__CEND": code_bank,
+                "__DEND": context.DataSegment if context.DataSegment != -1 else code_bank,
+            })
     else:
         # Preserve the original single END__ marker and high-water calculation.
         end_address = max(
@@ -6590,6 +6794,16 @@ def resolve_all_forward_references(context, CPU):
                 v = v + Str2Word(ref.delta)
             CPU.patchbyte(int(vaddress), CPU.lowbyte(v))
             CPU.patchbyte(int(vaddress+1), CPU.highbyte(v))
+            if context.RelocatableOutput:
+                terms = ref.relocation_addends
+                bank = context.RelocatableSymbols.get(key)
+                if bank is not None:
+                    terms += ((1, bank),)
+                target_bank = relocation_target_bank(terms, CPU)
+                if target_bank is not None:
+                    context.ImageRelocations[vaddress] = target_bank
+                else:
+                    context.ImageRelocations.pop(vaddress, None)
 
     if context.FarCodeMode:
         for relocation in context.FarCodeRelocations:
@@ -7744,19 +7958,27 @@ def CreateTempFilename(origfilename):
 
 
 EXC01_MAGIC = b"EXC01"
+EXC02_MAGIC = b"EXC02"
 EXC01_HEADER_SIZE = 512
 EXC01_DESCRIPTOR_SIZE = 4
 EXC01_MAX_DESCRIPTORS = 125
 EXC01_TYPE_CODE = 0
 EXC01_TYPE_DATA = 1
+EXC02_RELOCATION = struct.Struct("<BHBB")
+EXC02_ADD16 = 0
+EXC02_NEAR16 = 1
+
+
+def exc_magic(filename):
+    try:
+        with open(filename, "rb") as stream:
+            return stream.read(len(EXC01_MAGIC))
+    except OSError:
+        return b""
 
 
 def is_exc01_file(filename):
-    try:
-        with open(filename, "rb") as stream:
-            return stream.read(len(EXC01_MAGIC)) == EXC01_MAGIC
-    except OSError:
-        return False
+    return exc_magic(filename) == EXC01_MAGIC
 
 
 def exc01_descriptors(context):
@@ -7805,25 +8027,52 @@ def exc01_descriptors(context):
     return descriptors
 
 
-def write_exc01(filename, message, CPU, context):
+def exc02_relocation_table(context, descriptors):
+    indices = {bank: index for index, (_, bank, _) in enumerate(descriptors)}
+    table = bytearray()
+    for address, target_bank in sorted(context.ImageRelocations.items()):
+        source_bank, offset = divmod(address, 0x10000)
+        if source_bank not in indices or target_bank not in indices:
+            raise ValueError(f"relocation at {source_bank:02x}:{offset:04x} names an unloaded segment")
+        if offset + 2 > context.SegmentHighWater[source_bank]:
+            raise ValueError(f"relocation at {source_bank:02x}:{offset:04x} exceeds its segment")
+        kind = EXC02_ADD16
+        if address - 1 in context.RelocationNearBranches:
+            if source_bank != target_bank:
+                raise ValueError(f"near branch at {source_bank:02x}:{offset - 1:04x} crosses code banks")
+            kind = EXC02_NEAR16
+        table.extend(EXC02_RELOCATION.pack(indices[source_bank], offset,
+                                           indices[target_bank], kind))
+    return table
+
+
+def write_exc(filename, message, CPU, context, *, relocatable=False):
     descriptors = exc01_descriptors(context)
+    magic = EXC02_MAGIC if relocatable else EXC01_MAGIC
+    version = magic.decode("ascii")
+    if relocatable and context.DataCopyBank is not None:
+        raise ValueError("EXC02 does not support .DATACOPY")
+    if relocatable and len(descriptors) == EXC01_MAX_DESCRIPTORS:
+        raise ValueError("EXC02 supports at most 124 segment descriptors")
+    relocations = exc02_relocation_table(context, descriptors) if relocatable else b""
     try:
         message_bytes = message.encode("ascii")
     except UnicodeEncodeError as exc:
-        raise ValueError("EXC01 loading message must contain only ASCII") from exc
+        raise ValueError(f"{version} loading message must contain only ASCII") from exc
     if b"\0" in message_bytes:
-        raise ValueError("EXC01 loading message cannot contain a NUL byte")
+        raise ValueError(f"{version} loading message cannot contain a NUL byte")
 
-    message_offset = 10 + len(descriptors) * EXC01_DESCRIPTOR_SIZE
+    table_end = 10 + len(descriptors) * EXC01_DESCRIPTOR_SIZE
+    message_offset = table_end + (4 if relocatable else 0)
     if message_offset + len(message_bytes) + 1 > EXC01_HEADER_SIZE:
         available = EXC01_HEADER_SIZE - message_offset - 1
         raise ValueError(
-            f"EXC01 loading message is too long; maximum is {available} bytes "
+            f"{version} loading message is too long; maximum is {available} bytes "
             f"for {len(descriptors)} descriptors"
         )
 
     header = bytearray(EXC01_HEADER_SIZE)
-    header[0:5] = EXC01_MAGIC
+    header[0:5] = magic
     header[5] = context.EntryBank & 0xff
     struct.pack_into("<H", header, 6, context.Entry & 0xffff)
     header[8] = context.InitialDS & 0xff
@@ -7834,10 +8083,14 @@ def write_exc01(filename, message, CPU, context):
         header[offset + 1] = bank
         struct.pack_into("<H", header, offset + 2, sector_count)
         offset += EXC01_DESCRIPTOR_SIZE
+    if relocatable:
+        struct.pack_into("<I", header, table_end, len(relocations) // EXC02_RELOCATION.size)
     header[message_offset:message_offset + len(message_bytes)] = message_bytes
 
     with open(filename, "wb") as stream:
         stream.write(header)
+        stream.write(relocations)
+        stream.write(bytes(-len(relocations) % EXC01_HEADER_SIZE))
         for _, bank, sector_count in descriptors:
             start = bank << 16
             size = sector_count * 512
@@ -7846,40 +8099,59 @@ def write_exc01(filename, message, CPU, context):
     return descriptors
 
 
-def load_exc01(filename, CPU, context):
+def write_exc01(filename, message, CPU, context):
+    return write_exc(filename, message, CPU, context)
+
+
+def load_exc(filename, CPU, context, *, load_offset=0, expected_magic=None):
     with open(filename, "rb") as stream:
-        image = stream.read()
+        image = bytearray(stream.read())
 
     if len(image) < EXC01_HEADER_SIZE:
-        raise ValueError("EXC01 file is shorter than its 512-byte header")
+        raise ValueError("EXC file is shorter than its 512-byte header")
     header = image[:EXC01_HEADER_SIZE]
-    if header[:5] != EXC01_MAGIC:
-        raise ValueError("not an EXC01 executable")
+    magic = bytes(header[:5])
+    if expected_magic is not None and magic != expected_magic:
+        raise ValueError(f"not an {expected_magic.decode('ascii')} executable")
+    if magic not in (EXC01_MAGIC, EXC02_MAGIC):
+        raise ValueError("not an EXC01 or EXC02 executable")
+    relocatable = magic == EXC02_MAGIC
+    version = magic.decode("ascii")
+    if not 0 <= load_offset <= 0xffff:
+        raise ValueError("load offset must be between 0 and 0xffff")
+    if load_offset and not relocatable:
+        raise ValueError("EXC01 has no relocation table; rebuild with --relocatable")
 
     entry_bank = header[5]
     entry_address = struct.unpack_from("<H", header, 6)[0]
     initial_ds = header[8]
     descriptor_count = header[9]
-    if descriptor_count > EXC01_MAX_DESCRIPTORS:
+    max_descriptors = EXC01_MAX_DESCRIPTORS - int(relocatable)
+    if descriptor_count > max_descriptors:
         raise ValueError(
-            f"EXC01 descriptor count {descriptor_count} exceeds "
-            f"{EXC01_MAX_DESCRIPTORS}"
+            f"{version} descriptor count {descriptor_count} exceeds {max_descriptors}"
         )
 
     table_end = 10 + descriptor_count * EXC01_DESCRIPTOR_SIZE
-    message_end = header.find(b"\0", table_end)
+    relocation_count = struct.unpack_from("<I", header, table_end)[0] if relocatable else 0
+    message_offset = table_end + (4 if relocatable else 0)
+    message_end = header.find(b"\0", message_offset)
     if message_end < 0:
-        raise ValueError("EXC01 loading message is not NUL terminated")
+        raise ValueError(f"{version} loading message is not NUL terminated")
     try:
-        message = header[table_end:message_end].decode("ascii")
+        message = header[message_offset:message_end].decode("ascii")
     except UnicodeDecodeError as exc:
-        raise ValueError("EXC01 loading message is not ASCII") from exc
+        raise ValueError(f"{version} loading message is not ASCII") from exc
     if any(header[message_end + 1:]):
-        raise ValueError("EXC01 header padding after the message is not zero")
+        raise ValueError(f"{version} header padding after the message is not zero")
 
     descriptors = []
     seen_banks = set()
-    payload_size = 0
+    relocation_size = relocation_count * EXC02_RELOCATION.size
+    relocation_end = EXC01_HEADER_SIZE + relocation_size
+    payload_start = relocation_end + (-relocation_size % EXC01_HEADER_SIZE)
+    payload_end = payload_start
+    payload_offsets = []
     for index in range(descriptor_count):
         offset = 10 + index * EXC01_DESCRIPTOR_SIZE
         record_type = header[offset]
@@ -7887,51 +8159,76 @@ def load_exc01(filename, CPU, context):
         sector_count = struct.unpack_from("<H", header, offset + 2)[0]
         if record_type not in (EXC01_TYPE_CODE, EXC01_TYPE_DATA):
             raise ValueError(
-                f"EXC01 descriptor {index} has unsupported type {record_type}"
+                f"{version} descriptor {index} has unsupported type {record_type}"
             )
         if not 1 <= sector_count <= 128:
             raise ValueError(
-                f"EXC01 descriptor {index} has invalid sector count {sector_count}"
+                f"{version} descriptor {index} has invalid sector count {sector_count}"
             )
         if bank in seen_banks:
-            raise ValueError(f"EXC01 Memory Segment {bank} is described twice")
+            raise ValueError(f"{version} Memory Segment {bank} is described twice")
+        if load_offset + sector_count * 512 > 0x10000:
+            raise ValueError(f"segment {bank:02x} does not fit at load offset {load_offset:#06x}")
         seen_banks.add(bank)
         descriptors.append((record_type, bank, sector_count))
-        payload_size += sector_count * 512
+        payload_offsets.append(payload_end)
+        payload_end += sector_count * 512
 
-    expected_size = EXC01_HEADER_SIZE + payload_size
-    if len(image) != expected_size:
+    if len(image) != payload_end:
         raise ValueError(
-            f"EXC01 file size is {len(image)} bytes; expected {expected_size}"
+            f"{version} file size is {len(image)} bytes; expected {payload_end}"
         )
+    if any(image[relocation_end:payload_start]):
+        raise ValueError("EXC02 relocation table padding is not zero")
     descriptor_by_bank = {bank: (kind, count) for kind, bank, count in descriptors}
     if entry_bank not in descriptor_by_bank:
-        raise ValueError(f"EXC01 entry MS {entry_bank} is not present")
+        raise ValueError(f"{version} entry MS {entry_bank} is not present")
     if descriptor_by_bank[entry_bank][0] != EXC01_TYPE_CODE:
-        raise ValueError(f"EXC01 entry MS {entry_bank} is not a code descriptor")
+        raise ValueError(f"{version} entry MS {entry_bank} is not a code descriptor")
     if entry_address >= descriptor_by_bank[entry_bank][1] * 512:
         raise ValueError(
-            f"EXC01 entry address {entry_bank:02x}:{entry_address:04x} "
+            f"{version} entry address {entry_bank:02x}:{entry_address:04x} "
             "is outside its loaded image"
         )
     if initial_ds not in descriptor_by_bank:
-        raise ValueError(f"EXC01 initial DS {initial_ds} is not present")
+        raise ValueError(f"{version} initial DS {initial_ds} is not present")
 
-    payload_offset = EXC01_HEADER_SIZE
-    for record_type, bank, sector_count in descriptors:
+    patched = set()
+    load_bases = [load_offset] * len(descriptors)
+    for index in range(relocation_count):
+        position = EXC01_HEADER_SIZE + index * EXC02_RELOCATION.size
+        source, offset, target, kind = EXC02_RELOCATION.unpack_from(image, position)
+        if source >= len(descriptors) or target >= len(descriptors):
+            raise ValueError(f"EXC02 relocation {index} names an invalid segment")
+        if kind not in (EXC02_ADD16, EXC02_NEAR16):
+            raise ValueError(f"EXC02 relocation {index} has unsupported kind {kind}")
+        if kind == EXC02_NEAR16 and source != target:
+            raise ValueError(f"EXC02 relocation {index} is a near branch across code banks")
+        if offset + 2 > descriptors[source][2] * 512:
+            raise ValueError(f"EXC02 relocation {index} is outside its segment")
+        site = payload_offsets[source] + offset
+        if site in patched or site + 1 in patched:
+            raise ValueError(f"EXC02 relocation {index} overlaps another relocation")
+        patched.update((site, site + 1))
+        value = struct.unpack_from("<H", image, site)[0] + load_bases[target]
+        if value > 0xffff:
+            raise ValueError(f"EXC02 relocation {index} overflows a 16-bit address")
+        struct.pack_into("<H", image, site, value)
+
+    for (record_type, bank, sector_count), payload_offset in zip(descriptors, payload_offsets):
         size = sector_count * 512
-        start = bank << 16
+        start = (bank << 16) + load_offset
         CPU.memspace[start:start + size] = np.frombuffer(
             image[payload_offset:payload_offset + size], dtype=np.uint8
         )
-        context.SegmentHighWater[bank] = size
+        context.SegmentHighWater[bank] = load_offset + size
         context.TouchedBanks[bank] = True
         if record_type == EXC01_TYPE_CODE:
             context.CodeSegments.add(bank)
         else:
             context.DataSegments.add(bank)
-        payload_offset += size
 
+    entry_address += load_offset
     context.Entry = entry_address
     context.EntryBank = entry_bank
     context.EntryExplicit = True
@@ -7945,8 +8242,12 @@ def load_exc01(filename, CPU, context):
     CPU.pc = entry_address
     if message:
         safeprint(message)
-    safeprint(f"Loaded EXC01 executable: {filename}")
+    safeprint(f"Loaded {version} executable: {filename}")
     return descriptors
+
+
+def load_exc01(filename, CPU, context):
+    return load_exc(filename, CPU, context, expected_magic=EXC01_MAGIC)
 
 
 def save_readline_history(histfile):
@@ -7954,6 +8255,48 @@ def save_readline_history(histfile):
         readline.write_history_file(histfile)
     except OSError:
         pass
+
+
+def assemble_input_files(files, CPU, context):
+    """Replay CPU24 source when final placement changes a jump encoding."""
+    global FileLineData, UniqueID
+
+    if CPU_PROFILE == "cpu24":
+        initial_context = copy.deepcopy(context.__dict__)
+        initial_line_data = copy.deepcopy(FileLineData)
+        initial_history = copy.deepcopy(LocVarHist)
+        initial_macro_stack = MacroStack[:]
+        initial_macro_lengths = LastMLen[:]
+        initial_unique_id = UniqueID
+
+    seen_layouts = set()
+    while True:
+        end_address = 0
+        for filename in files:
+            end_address = loadfile(filename, end_address, CPU, GLOBALFLAG,
+                                   filename, context)
+
+        final_banks = context.CodeLabelBanks
+        if all(final_banks.get(name, final_banks.get(symbol, source)) == emitted
+               for name, symbol, source, emitted in context.JumpBankReferences):
+            return end_address
+
+        layout = frozenset(final_banks.items())
+        if layout in seen_layouts:
+            CPU.raiseerror("CPU24 jump sizes and code-bank placement did not converge")
+        seen_layouts.add(layout)
+
+        FilterLibraryExitCleanUp(context)
+        context.__dict__.clear()
+        context.__dict__.update(copy.deepcopy(initial_context))
+        context.PreviousCodeLabelBanks = final_banks
+        CPU.memspace.fill(0)
+        FileLineData = copy.deepcopy(initial_line_data)
+        LocVarHist.clear()
+        LocVarHist.update(copy.deepcopy(initial_history))
+        MacroStack[:] = initial_macro_stack
+        LastMLen[:] = initial_macro_lengths
+        UniqueID = initial_unique_id
 
 
 def main():
@@ -7990,6 +8333,7 @@ def main():
     BinaryOutFlag = False
     ExecutableOutFlag = False
     ExecutableMessage = ""
+    load_offset_arg = None
     EXGCRenderFlag = False
     UseDebugger = False
     breakafter = ()
@@ -8029,6 +8373,8 @@ def main():
                 except ValueError:
                     safeprint("--trace-tail requires a positive integer", file=DebugOut)
                     sys.exit(1)
+            if prpcmd == 7:
+                load_offset_arg = arg
         else:
             if arg == "-d":
                 context.Debug = min(context.Debug + 1, DBG_INTERNAL)
@@ -8062,6 +8408,14 @@ def main():
                 BinaryOutFlag = True
             elif arg == "--exe" and CPU_PROFILE == "cpu24":
                 ExecutableOutFlag = True
+            elif arg == "--relocatable" and CPU_PROFILE == "cpu24":
+                ExecutableOutFlag = True
+                context.RelocatableOutput = True
+            elif arg == "--load-offset" and CPU_PROFILE == "cpu24":
+                skipone = True
+                prpcmd = 7
+            elif arg.startswith("--load-offset=") and CPU_PROFILE == "cpu24":
+                load_offset_arg = arg.partition("=")[2]
             elif arg == "--exe-message" and CPU_PROFILE == "cpu24":
                 skipone = True
                 prpcmd = 5
@@ -8102,6 +8456,8 @@ def main():
                 if CPU_PROFILE == "cpu24":
                     help_text += (
                         "--exe Write an EXC01 executable\n"
+                        "--relocatable Write an EXC02 executable with load-time fixups\n"
+                        "--load-offset N Load an EXC02 at byte offset N in its banks\n"
                         "--exe-message TEXT Set its load-time message\n"
                         "--trace-tail N Dump the last N executed instructions on a fatal error\n"
                         "--exgc-render Explicitly render selected EXGC page after normal execution\n"
@@ -8129,29 +8485,43 @@ def main():
             context.AutoBank = True
     maxusedmem = 0
     exc_loaded = False
-    exc_inputs = [filename for filename in files if is_exc01_file(filename)]
+    if skipone and prpcmd == 7:
+        safeprint("ERROR: --load-offset requires an integer")
+        sys.exit(1)
+    exc_inputs = [filename for filename in files
+                  if exc_magic(filename) in (EXC01_MAGIC, EXC02_MAGIC)]
+    if ExecutableOutFlag and not files:
+        safeprint("ERROR: executable output requires assembly source")
+        sys.exit(1)
+    load_offset = 0
+    if load_offset_arg is not None:
+        try:
+            load_offset = int(load_offset_arg, 0)
+        except ValueError:
+            safeprint("ERROR: --load-offset requires an integer")
+            sys.exit(1)
+        if not exc_inputs:
+            safeprint("ERROR: --load-offset requires an EXC executable input")
+            sys.exit(1)
     if exc_inputs:
         if CPU_PROFILE != "cpu24":
-            safeprint("ERROR: EXC01 executables require CPU24 mode")
+            safeprint("ERROR: EXC executables require CPU24 mode")
             sys.exit(1)
         if len(files) != 1:
-            safeprint("ERROR: an EXC01 executable must be the only input file")
+            safeprint("ERROR: an EXC executable must be the only input file")
             sys.exit(1)
         if ExecutableOutFlag:
-            safeprint("ERROR: --exe requires assembly source, not an EXC01 input")
+            safeprint("ERROR: executable output requires assembly source")
             sys.exit(1)
         try:
-            descriptors = load_exc01(files[0], CPU, context)
+            load_exc(files[0], CPU, context, load_offset=load_offset)
         except (OSError, ValueError) as exc:
-            safeprint(f"ERROR: cannot load EXC01 executable: {exc}")
+            safeprint(f"ERROR: cannot load EXC executable: {exc}")
             sys.exit(1)
-        maxusedmem = max((count * 512 for _, _, count in descriptors), default=0)
+        maxusedmem = max(context.SegmentHighWater)
         exc_loaded = True
     else:
-        for curfile in files:
-            NewLocalID = curfile
-            maxusedmem = \
-                loadfile(curfile, maxusedmem, CPU , GLOBALFLAG, NewLocalID, context)
+        maxusedmem = assemble_input_files(files, CPU, context)
         unresolved = FinalSymbolReport(context)
         if unresolved:
             safeprint("ERROR: refusing to execute with unresolved symbols")
@@ -8273,15 +8643,16 @@ def main():
 
     if ExecutableOutFlag:
         newfile = create_new_filename(files[0], "exc")
+        version = "EXC02" if context.RelocatableOutput else "EXC01"
         try:
-            descriptors = write_exc01(
-                newfile, ExecutableMessage, CPU, context
+            descriptors = write_exc(
+                newfile, ExecutableMessage, CPU, context, relocatable=context.RelocatableOutput
             )
         except (OSError, ValueError) as exc:
-            safeprint(f"ERROR: cannot write EXC01 executable: {exc}")
+            safeprint(f"ERROR: cannot write {version} executable: {exc}")
             sys.exit(1)
         safeprint(
-            f"Wrote EXC01 executable: {newfile} "
+            f"Wrote {version} executable: {newfile} "
             f"({len(descriptors)} Memory Segments)"
         )
         sys.exit()

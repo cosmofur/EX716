@@ -29,7 +29,12 @@ G FP_FLOOR
 G FP_POLY
 G FP_SCALE2
 G FP_SQRT
-
+G FP_LOG2
+G FP_Decompose
+G FP_EXP2
+G FP_EXP
+G FP_LOG
+G FP_LOG10
 
 
 G MUL24X24U
@@ -61,42 +66,421 @@ G DIV24X24U
 
 
 
-:FP32_CONST_0      # Constant floating point 0
-0 0
-:FP32_CONST_TENTH  # Constant Floating point 0.1
-0xcccd 0x3dcc
-:FP32_CONST_1      # Constant floating point 1
-0 0x3f80
-:FP32_CONST_NEG1   # Constant floating point -1
-0 0xbf80
-:FP32_CONST_NEGZERO # Constant floating piint -0    # +0 is just 0
-0 0x8000
-:FP32_CONST_2      #  Constant floating point 2
-0 0x4000
-:FP32_CONST_HALF   #  Constant floating point 0.5
-0 0x3f00
-:FP32_CONST_10     # Constant floating point 10 
-0 0x4120
-:FP32_CONST_100    # Constant floating point 100
-0 0x42c8
-:FP32_CONST_10K    # Constant floating point 10,000
-0x4000 0x461c
-:FP32_CONST_POW8   # Constant floating point 10^8
-0xbc20 0x4cbe
-:FP32_CONST_POW16  # Constant floating point 10^16
-0x1bca 0x5a0e
-:FP32_CONST_POW32  # Constant floating point 10^32
-0xc5ae 0x749d
-:FP32_CONST_NAN    # Constant NaN for error cases
-0x0000 0x7FC0
+# These values are read through DS by the floating-point routines.
+::FP32_CONST_0 $$$0x00000000
+::FP32_CONST_TENTH $$$0x3dcccccd
+::FP32_CONST_1 $$$0x3f800000
+::FP32_CONST_NEG1 $$$0xbf800000
+::FP32_CONST_NEGZERO $$$0x80000000
+::FP32_CONST_2 $$$0x40000000
+::FP32_CONST_HALF $$$0x3f000000
+::FP32_CONST_NegHALF  $$$0xbf000000  # -0.5
+::FP32_CONST_10 $$$0x41200000
+::FP32_CONST_100 $$$0x42c80000
+::FP32_CONST_10K $$$0x461c4000
+::FP32_CONST_POW8 $$$0x4cbebc20
+::FP32_CONST_POW16 $$$0x5a0e1bca
+::FP32_CONST_POW32 $$$0x749dc5ae
+::FP32_CONST_NAN $$$0x7fc00000
+
+# Used in EXP
+::FP32_CONST_Neg150   $$$0xc3160000  # -150.0
+::FP32_CONST_128      $$$0x43000000  # 128.0
+
+
+::FP_Status 0
+
+::FP32_CONST_PI       $$$0x40490fdb
+::FP32_CONST_PI2      $$$0x3fc90fdb
+::FP32_CONST_PI4      $$$0x3f490fdb
+::FP32_CONST_2PI      $$$0x40c90fdb
+
+::FP32_CONST_E        $$$0x402df854
+::FP32_CONST_LN2      $$$0x3f317218
+::FP32_CONST_LN10     $$$0x40135d8e
+::FP32_CONST_LOG10_2  $$$0x3e9a209b  # LOG10(2)
+::FP32_CONST_LOG2E    $$$0x3fb8aa3b
+::FP32_CONST_LOG10E   $$$0x3ede5bd9
+::FP32_CONST_2ovrLN2  $$$0x4038AA3B
+::FP32_CONST_2ovrLN10 $$$0x3F5E5BD9
+
+::FP32_CONST_SQRT2    $$$0x3fb504f3
+::FP32_CONST_INVSQRT2 $$$0x3f3504f3
+
+::FP32_CONST_INF      $$$0x7f800000
+::FP32_CONST_NEGINF   $$$0xff800000
+
+# Constants based on range limits
+::FP32_CONST_32767    $$$0x46fffe00
+::FP32_CONST_Neg32768 $$$0xc7000000
+::FP32_CONST_16777216 $$$0x4b800000
+
+
+::LOG2_COEFFICIENTS   $$$0x3f800000  # 1
+::__   $$$0x3eaaaaab  # 1/3
+::__   $$$0x3e4ccccd  # 1/5
+::__   $$$0x3e124925  # 1/7
+::__   $$$0x3de38e39  # 1/9
+
+= LOG2_COEFFICIENTS_COUNT 5
+
+::EXP2_COEFFICIENTS  $$$0x3f800000  # 1.0
+::__   $$$0x3f317218  # LN(2)
+::__   $$$0x3e75fdf0  # LN(2)^2 / 2!
+::__   $$$0x3d635847  # LN(2)^3 / 3!
+::__   $$$0x3c1d955b  # LN(2)^4 / 4!
+::__   $$$0x3aaec3ff  # LN(2)^5 / 5!
+::__   $$$0x39218489  # LN(2)^6 / 6!
+::__   $$$0x377fe5fe  # LN(2)^7 / 7!
+
+= EXP2_COEFFICIENTS_COUNT 8
+
+
 G FP32_CONST_0 G FP32_CONST_TENTH G FP32_CONST_1 G FP32_CONST_2
 G FP32_CONST_HALF G FP32_CONST_10 G FP32_CONST_100 G FP32_CONST_10K
 G FP32_CONST_POW8 G FP32_CONST_POW16 G FP32_CONST_POW32
-:FP_Status 0
-G FP_Status
-G FP2S_CLEAR_WORKSPACE
-G FP2S_EXTRACT_DIGITS
+G FP_Status G FP2S_CLEAR_WORKSPACE G FP2S_EXTRACT_DIGITS
+G FP32_CONST_PI G FP32_CONST_PI2 G FP32_CONST_PI4 G FP32_CONST_2PI
+G FP32_CONST_E G FP32_CONST_LN2 G FP32_CONST_LN10 G FP32_CONST_LOG2E
+G FP32_CONST_LOG10E G FP32_CONST_SQRT2 G FP32_CONST_INVSQRT2
+G FP32_CONST_INF G FP32_CONST_NEGINF
 
+############### Macros ###############
+# Get32OffSet(TableEntryAddress, Offset_Constant):(Stack:Low,High)
+M Get32OffSet @PUSHI %1 @ADD %2 @PUSHS @PUSHI %1 @ADD %2+2 @PUSHS
+M GetOffset @PUSHI %1 @ADD %2 @PUSHS
+M S2FP_ADVANCE @INCI StrPtr @LOADBII StrPtr @POPI CurChar
+M DEC4I @PUSHI %1 @SUB 4 @POPI %1
+#
+# Following macros use HW flags rather than stack state to simplfy conditionals
+#
+#
+# ============================================================
+# FP32 Classification and Conditional Macros
+# ============================================================
+#
+# FP32 representation:
+#   Variable   = LowWord
+#   Variable+2 = HighWord
+#
+# FP_IsXXX Variable:
+#   Non-destructive memory-based classification.
+#   No net change to stack.
+#
+# FP_IsXXXS:
+#   Destructive stack-based classification.
+#   HighWord on top of stack.
+#   Consumes two 16-bit words.
+#
+# Classification results:
+#   Z=1: Condition true.
+#   Z=0: Condition false.
+#   Other flags undefined.
+#
+# IF_FP_XXXI Variable:
+#   Structured memory-based conditional.
+#
+# IF_FP_XXXS:
+#   Structured destructive stack-based conditional.
+#
+# All IF_FP macros support ELSE and ENDIF.
+#
+# Sign tests examine the IEEE-754 sign bit, including
+# signed zero, infinity, and NaN representations.
+#
+# ============================================================
+# Internal Helper Macros
+# ============================================================
+#
+# Invert the Z flag without changing stack depth.
+#
+M FP_InvertZ \
+   @JMPZ FPInvZ_Set_%0 \
+   @PUSH 0 \
+   @JMP FPInvZ_Test_%0 \
+   :FPInvZ_Set_%0 \
+   @PUSH 1 \
+   :FPInvZ_Test_%0 \
+   @CMP 0 \
+   @POPNULL
+#
+# ============================================================
+# Memory-Based Classification Macros
+# ============================================================
+#
+# Usage: @FP_IsZero Variable @JMPZ True_Destination
+#
+# Zero, including positive and negative zero.
+#
+M FP_IsZero @PUSHI %1+2 @AND 0x7FFF @ORI %1 @CMP 0 @POPNULL
+#
+# Infinity classifications.
+#
+M FP_IsPosInf @PUSHI %1+2 @XOR 0x7F80 @ORI %1 @CMP 0 @POPNULL
+M FP_IsNegInf @PUSHI %1+2 @XOR 0xFF80 @ORI %1 @CMP 0 @POPNULL
+M FP_IsInf @PUSHI %1+2 @AND 0x7FFF @XOR 0x7F80 @ORI %1 @CMP 0 @POPNULL
+#
+# Sign-bit classifications.
+#
+M FP_IsSignSet   @PUSHI %1+2 @AND 0x8000 @CMP 0x8000 @POPNULL
+M FP_IsSignClear @PUSHI %1+2 @AND 0x8000 @CMP 0 @POPNULL
+#
+# Alternate names for sign-bit classifications.
+#
+M FP_IsNegative @FP_IsSignSet %1
+M FP_IsPositive @FP_IsSignClear %1
+#
+# Special: Infinity or NaN.
+# ZeroOrSubnormal: Exponent is zero.
+#
+M FP_IsSpecial @PUSHI %1+2 @AND 0x7F80 @CMP 0x7F80 @POPNULL
+M FP_IsZeroOrSubnormal @PUSHI %1+2 @AND 0x7F80 @CMP 0 @POPNULL
+#
+# Common exact constants.
+#
+M FP_IsOne @PUSHI %1+2 @XOR 0x3F80 @ORI %1 @CMP 0 @POPNULL
+M FP_IsNegOne @PUSHI %1+2 @XOR 0xBF80 @ORI %1 @CMP 0 @POPNULL
+#
+# NaN: Exponent all ones, fraction nonzero.
+# Includes both quiet and signaling NaNs.
+#
+M FP_IsNaN \
+   @FP_IsSpecial %1 \
+   @JMPNZ FPNaN_End_%0 \
+   @PUSHI %1+2 \
+   @AND 0x007F \
+   @ORI %1 \
+   @CMP 0 \
+   @POPNULL \
+   @FP_InvertZ \
+   :FPNaN_End_%0
+#
+# Subnormal: Exponent zero, fraction nonzero.
+#
+M FP_IsSubnormal \
+   @FP_IsZeroOrSubnormal %1 \
+   @JMPNZ FPSub_End_%0 \
+   @FP_IsZero %1 \
+   @FP_InvertZ \
+   :FPSub_End_%0
+#
+# Normal: Exponent neither zero nor all ones.
+#
+M FP_IsNormal \
+   @FP_IsZeroOrSubnormal %1 \
+   @JMPZ FPNorm_Test_%0 \
+   @FP_IsSpecial %1 \
+   :FPNorm_Test_%0 \
+   @FP_InvertZ
+#
+# Inverse classifications.
+#
+M FP_IsFinite  @FP_IsSpecial %1 @FP_InvertZ
+M FP_IsNonZero @FP_IsZero %1 @FP_InvertZ
+M FP_IsNumber  @FP_IsNaN %1 @FP_InvertZ
+M FP_IsNotInf  @FP_IsInf %1 @FP_InvertZ
+#
+# Compare an FP32 variable against two immediate words.
+# Parameters: Variable, HighWord, LowWord
+#
+# Exact bitwise comparison, not numerical comparison.
+# Positive and negative zero compare differently.
+#
+M FP_CompareBits \
+   @PUSHI %1+2 \
+   @XOR %2 \
+   @PUSHI %1 \
+   @XOR %3 \
+   @ORS \
+   @CMP 0 \
+   @POPNULL
+#
+# ============================================================
+# Stack-Based Classification Macros
+# ============================================================
+#
+# Entry: LowWord HighWord
+# Exit:  Both words consumed.
+#
+# Usage: @FP_IsZeroS @JMPZ True_Destination
+#
+# Zero and infinity classifications.
+#
+M FP_IsZeroS   @AND 0x7FFF @ORS @CMP 0 @POPNULL
+M FP_IsPosInfS @XOR 0x7F80 @ORS @CMP 0 @POPNULL
+M FP_IsNegInfS @XOR 0xFF80 @ORS @CMP 0 @POPNULL
+M FP_IsInfS    @AND 0x7FFF @XOR 0x7F80 @ORS @CMP 0 @POPNULL
+#
+# Common exact constants.
+#
+M FP_IsOneS    @XOR 0x3F80 @ORS @CMP 0 @POPNULL
+M FP_IsNegOneS @XOR 0xBF80 @ORS @CMP 0 @POPNULL
+#
+# Classifications requiring only the high word.
+#
+M FP_IsSignSetS @AND 0x8000 @CMP 0x8000 @POPNULL @POPNULL
+M FP_IsSignClearS @AND 0x8000 @CMP 0 @POPNULL @POPNULL
+M FP_IsSpecialS @AND 0x7F80 @CMP 0x7F80 @POPNULL @POPNULL
+M FP_IsZeroOrSubnormalS @AND 0x7F80 @CMP 0 @POPNULL @POPNULL
+#
+# Alternate names for sign-bit classifications.
+#
+M FP_IsNegativeS @FP_IsSignSetS
+M FP_IsPositiveS @FP_IsSignClearS
+#
+# NaN: Exponent all ones, fraction nonzero.
+#
+M FP_IsNaNS \
+   @DUP \
+   @AND 0x7F80 \
+   @CMP 0x7F80 \
+   @POPNULL \
+   @JMPNZ FPNaNS_False_%0 \
+   @AND 0x007F \
+   @ORS \
+   @CMP 0 \
+   @POPNULL \
+   @FP_InvertZ \
+   @JMP FPNaNS_End_%0 \
+   :FPNaNS_False_%0 \
+   @POPNULL \
+   @POPNULL \
+   :FPNaNS_End_%0
+#
+# Subnormal: Exponent zero, fraction nonzero.
+#
+M FP_IsSubnormalS \
+   @DUP \
+   @AND 0x7F80 \
+   @CMP 0 \
+   @POPNULL \
+   @JMPNZ FPSubS_False_%0 \
+   @FP_IsZeroS \
+   @FP_InvertZ \
+   @JMP FPSubS_End_%0 \
+   :FPSubS_False_%0 \
+   @POPNULL \
+   @POPNULL \
+   :FPSubS_End_%0
+#
+# Normal: Exponent neither zero nor all ones.
+#
+M FP_IsNormalS \
+   @AND 0x7F80 \
+   @CMP 0 \
+   @JMPZ FPNormS_Test_%0 \
+   @CMP 0x7F80 \
+   :FPNormS_Test_%0 \
+   @POPNULL \
+   @POPNULL \
+   @FP_InvertZ
+#
+# Inverse classifications.
+#
+M FP_IsFiniteS  @FP_IsSpecialS @FP_InvertZ
+M FP_IsNonZeroS @FP_IsZeroS @FP_InvertZ
+M FP_IsNotNaNS  @FP_IsNaNS @FP_InvertZ
+M FP_IsNotInfS  @FP_IsInfS @FP_InvertZ
+#
+# Compare stack FP32 against two immediate words.
+# Parameters: HighWord, LowWord
+#
+M FP_CompareBitsS \
+   @XOR %1 \
+   @SWP \
+   @XOR %2 \
+   @ORS \
+   @CMP 0 \
+   @POPNULL
+#
+# ============================================================
+# Memory-Based Structured Conditional Macros
+# ============================================================
+#
+# Usage:
+#   @IF_FP_ZeroI Variable
+#      ...
+#   @ELSE
+#      ...
+#   @ENDIF
+#
+M IF_FP_ZeroI             @FP_IsZero %1 @IF_ZFLAG
+M IF_FP_NaNI              @FP_IsNaN %1 @IF_ZFLAG
+M IF_FP_InfI              @FP_IsInf %1 @IF_ZFLAG
+M IF_FP_PosInfI           @FP_IsPosInf %1 @IF_ZFLAG
+M IF_FP_NegInfI           @FP_IsNegInf %1 @IF_ZFLAG
+M IF_FP_SignSetI          @FP_IsSignSet %1 @IF_ZFLAG
+M IF_FP_SignClearI        @FP_IsSignClear %1 @IF_ZFLAG
+M IF_FP_NegativeI         @FP_IsSignSet %1 @IF_ZFLAG
+M IF_FP_PositiveI         @FP_IsSignClear %1 @IF_ZFLAG
+M IF_FP_SpecialI          @FP_IsSpecial %1 @IF_ZFLAG
+M IF_FP_ZeroOrSubnormalI  @FP_IsZeroOrSubnormal %1 @IF_ZFLAG
+M IF_FP_SubnormalI        @FP_IsSubnormal %1 @IF_ZFLAG
+M IF_FP_NormalI           @FP_IsNormal %1 @IF_ZFLAG
+M IF_FP_OneI              @FP_IsOne %1 @IF_ZFLAG
+M IF_FP_NegOneI           @FP_IsNegOne %1 @IF_ZFLAG
+M IF_FP_CompareBitsI      @FP_CompareBits %1 %2 %3 @IF_ZFLAG
+#
+# Inverse conditions.
+# Use IF_NOTZF directly to avoid unnecessary flag inversion.
+#
+M IF_FP_NotZeroI          @FP_IsZero %1 @IF_NOTZF
+M IF_FP_NumnberI          @FP_IsNaN %1 @IF_NOTZF
+M IF_FP_NotInfI           @FP_IsInf %1 @IF_NOTZF
+M IF_FP_FiniteI           @FP_IsSpecial %1 @IF_NOTZF
+M IF_FP_NotNormalI        @FP_IsNormal %1 @IF_NOTZF
+M IF_FP_NotSubnormalI     @FP_IsSubnormal %1 @IF_NOTZF
+M IF_FP_NotOneI           @FP_IsOne %1 @IF_NOTZF
+M IF_FP_NotNegOneI        @FP_IsNegOne %1 @IF_NOTZF
+M IF_FP_NotCompareBitsI   @FP_CompareBits %1 %2 %3 @IF_NOTZF
+#
+# ============================================================
+# Stack-Based Structured Conditional Macros
+# ============================================================
+#
+# Usage:
+#   @IF_FP_ZeroS
+#      ...
+#   @ELSE
+#      ...
+#   @ENDIF
+#
+# Both words of the FP32 operand are consumed before
+# either branch of the conditional is executed.
+#
+M IF_FP_ZeroS             @FP_IsZeroS @IF_ZFLAG
+M IF_FP_NaNS              @FP_IsNaNS @IF_ZFLAG
+M IF_FP_InfS              @FP_IsInfS @IF_ZFLAG
+M IF_FP_PosInfS           @FP_IsPosInfS @IF_ZFLAG
+M IF_FP_NegInfS           @FP_IsNegInfS @IF_ZFLAG
+M IF_FP_SignSetS          @FP_IsSignSetS @IF_ZFLAG
+M IF_FP_SignClearS        @FP_IsSignClearS @IF_ZFLAG
+M IF_FP_NegativeS         @FP_IsSignSetS @IF_ZFLAG
+M IF_FP_PositiveS         @FP_IsSignClearS @IF_ZFLAG
+M IF_FP_SpecialS          @FP_IsSpecialS @IF_ZFLAG
+M IF_FP_ZeroOrSubnormalS  @FP_IsZeroOrSubnormalS @IF_ZFLAG
+M IF_FP_SubnormalS        @FP_IsSubnormalS @IF_ZFLAG
+M IF_FP_NormalS           @FP_IsNormalS @IF_ZFLAG
+M IF_FP_OneS              @FP_IsOneS @IF_ZFLAG
+M IF_FP_NegOneS           @FP_IsNegOneS @IF_ZFLAG
+M IF_FP_CompareBitsS      @FP_CompareBitsS %1 %2 @IF_ZFLAG
+#
+# Inverse conditions.
+#
+M IF_FP_NotZeroS          @FP_IsZeroS @IF_NOTZF
+M IF_FP_NumberS           @FP_IsNaNS @IF_NOTZF
+M IF_FP_NotInfS           @FP_IsInfS @IF_NOTZF
+M IF_FP_FiniteS           @FP_IsSpecialS @IF_NOTZF
+M IF_FP_NotNormalS        @FP_IsNormalS @IF_NOTZF
+M IF_FP_NotSubnormalS     @FP_IsSubnormalS @IF_NOTZF
+M IF_FP_NotOneS           @FP_IsOneS @IF_NOTZF
+M IF_FP_NotNegOneS        @FP_IsNegOneS @IF_NOTZF
+M IF_FP_NotCompareBitsS   @FP_CompareBitsS %1 %2 @IF_NOTZF
+#
+# ============================================================
+# End FP32 Classification and Conditional Macros
+# ============================================================
+#
 # ===========================================================
 # Function : FP32_UNPACK
 # Purpose  : Separate IEEE binary32 into sign, exponent,
@@ -110,31 +494,27 @@ G FP2S_EXTRACT_DIGITS
 :FP32_UNPACK
 @PUSHRETURN
 @Locals
-   @Local LowWord
-   @Local HighWord
+   @Local32 Value
    @Local Sign
    @Local Exponent
    @Local MantHigh
 
-   @POPI2 HighWord LowWord
+   @POP32I(V) Value
 
    @MA2V 0 Sign
    @MA2V 0 Exponent
    @MA2V 0 MantHigh
 
-   @PUSHI HighWord
-   @AND 0x8000
-   @IF_NOTZERO
+   @IF_FP_SignSetI Value
       @MA2V 1 Sign
    @ENDIF
-   @POPNULL
 
-   @PUSHI HighWord
+   @PUSHI Value+2
    @AND 0x7f80        # Mask 8 bits from bits 0x6 to 0xe
    @SHRN 7
    @POPI Exponent
 
-   @PUSHI HighWord
+   @PUSHI Value+2
    @AND 0x7f
    @POPI MantHigh
 
@@ -150,7 +530,7 @@ G FP2S_EXTRACT_DIGITS
    @ENDIF
    @POPNULL
 
-   @PUSHI4 Sign Exponent LowWord MantHigh
+   @PUSHI4 Sign Exponent Value MantHigh
 @EndLocals
 @POPRETURN
 @RET
@@ -479,57 +859,43 @@ G FP2S_EXTRACT_DIGITS
     @MA2V 0 ResultSign
     @MA2V 0 ResultExp
 
+    # Provisional policy: reject NaN and infinity.
+    @IF_FP_SpecialI FP1
+        @MA2V FP_INVALID FP_Status
+        @JMP FP_ADD_QEXIT
+    @ENDIF
+    @IF_FP_SpecialI FP2
+        @MA2V FP_INVALID FP_Status
+        @JMP FP_ADD_QEXIT
+    @ENDIF
+
     # Unpack: Sign, biased exponent, 24-bit significand.
     @Call32(V) FP32_UNPACK FP1
     @POPI4 Mant1+2 Mant1 Exp1 Sign1
     @Call32(V) FP32_UNPACK FP2
     @POPI4 Mant2+2 Mant2 Exp2 Sign2
 
-    # Provisional special-value handling: exponent 255.
-    # @IF_EQ_AV tests locals directly; no evaluation-stack
-    # Boolean is introduced.
-    @IF_EQ_AV 255 Exp1
-        @MA2V FP_INVALID FP_Status
-        @JMP FP_ADD_QEXIT
-    @ENDIF
-    @IF_EQ_AV 255 Exp2
-        @MA2V FP_INVALID FP_Status
-        @JMP FP_ADD_QEXIT
-    @ENDIF
-
-    # Both zero: retain common sign, otherwise return +0
-    # (round-to-nearest-even convention).
-    @IF_EQ_AV 0 Mant1
-        @IF_EQ_AV 0 Mant1+2
-            @IF_EQ_AV 0 Mant2
-                @IF_EQ_AV 0 Mant2+2
-                    @IF_EQ_VV Sign1 Sign2
-                        @MV2V Sign1 ResultSign
-                    @ENDIF
-                    @JMP FP_ADD_QEXIT
-                @ENDIF
-            @ENDIF
-        @ENDIF
-    @ENDIF
-
     # One zero: return the other operand without GRS
     # extension or normalization. FP32_PACK masks the
     # implicit leading significand bit for normal numbers.
-    @IF_EQ_AV 0 Mant1
-        @IF_EQ_AV 0 Mant1+2
+    @IF_FP_ZeroI FP1
+        @IF_FP_ZeroI FP2
+            # Both zero: retain their common sign, otherwise return +0.
+            @IF_EQ_VV Sign1 Sign2
+                @MV2V Sign1 ResultSign
+            @ENDIF
+        @ELSE
             @M32V2V Mant2 Result
             @MV2V Sign2 ResultSign
             @MV2V Exp2 ResultExp
-            @JMP FP_ADD_QEXIT
         @ENDIF
+        @JMP FP_ADD_QEXIT
     @ENDIF
-    @IF_EQ_AV 0 Mant2
-        @IF_EQ_AV 0 Mant2+2
-            @M32V2V Mant1 Result
-            @MV2V Sign1 ResultSign
-            @MV2V Exp1 ResultExp
-            @JMP FP_ADD_QEXIT
-        @ENDIF
+    @IF_FP_ZeroI FP2
+        @M32V2V Mant1 Result
+        @MV2V Sign1 ResultSign
+        @MV2V Exp1 ResultExp
+        @JMP FP_ADD_QEXIT
     @ENDIF
 
     # Convert biased exponent to signed unbiased exponent.
@@ -1006,32 +1372,15 @@ G FP2S_EXTRACT_DIGITS
 
    @POP32I(V) Result
 
-   @MA2V 0 Flags32
-   # Flags32.Z
-   @PUSHI Result+2
-   @AND 0x7fff
-   @ORI Result
-   @IF_ZERO
-      @PUSHI Flags32
-      @OR Z32Flag
-      @POPI Flags32
-   @ENDIF
-   @POPNULL
-   #
-   # Flags32.N
-   @PUSHI Result+2
-   @AND 0x8000
-   @IF_NOTZERO
-      @PUSHI Flags32
-      @AND Z32Flag
-      @IF_ZERO
-         @PUSHI Flags32
-         @OR N32Flag
-         @POPI Flags32
+   @IF_FP_ZeroI Result
+      @MA2V Z32Flag Flags32
+   @ELSE
+      @IF_FP_SignSetI Result
+         @MA2V N32Flag Flags32
+      @ELSE
+         @MA2V 0 Flags32
       @ENDIF
-      @POPNULL
    @ENDIF
-   @POPNULL
 @EndLocals
 @POPRETURN
 @RET
@@ -1070,26 +1419,21 @@ G FP2S_EXTRACT_DIGITS
    @POPI BVal+2
    #
    @IF_NEQ_VV Neg_A Neg_B
-      # Opposite signs.
-      # handle +0 vs -0
-      @PUSHI AVal
-      @ORI AVal+2
-      @ORI BVal
-      @ORI BVal+2
-      @IF_ZERO
-         @MA2V Z32Flag Flags32
-      @ELSE
-         # Negative so A < B
-         @IF_NEQ_AV 0 Neg_A
-            @PUSH N32Flag
-            @OR C32Flag
-            @POPI Flags32
-         @ELSE
-            # Else A > B 
-            @MA2V 0 Flags32
+      # Opposite signed zeros compare equal.
+      @IF_FP_ZeroI AVal
+         @IF_FP_ZeroI BVal
+            @MA2V Z32Flag Flags32
+            @JMP FP_CMP_EXIT
          @ENDIF
       @ENDIF
-      @POPNULL
+
+      @IF_NEQ_AV 0 Neg_A
+         @PUSH N32Flag
+         @OR C32Flag
+         @POPI Flags32
+      @ELSE
+         @MA2V 0 Flags32
+      @ENDIF
    @ELSE
       # Same sign cases
       @IF_NEQ_AV 0 Neg_A
@@ -1104,8 +1448,9 @@ G FP2S_EXTRACT_DIGITS
          @OR N32Flag
          @POPI Flags32
       @ENDIF
-  @ENDIF
-            
+   @ENDIF
+
+:FP_CMP_EXIT
 @EndLocals
 @POPRETURN
 @RET
@@ -1181,23 +1526,84 @@ G FP2S_EXTRACT_DIGITS
       @ENDIF
    @ENDIF
 
-   # Convert exponents to unbiased form.
+   # ---------------------------------------------
+   # Convert exponents to unbiased form and
+   # normalize subnormal significands.
+   #
+   # A normalized significand has bit 23 set.
+   # This corresponds to bit 7 of the high word.
+   #
+   # Each left shift of the significand requires
+   # decrementing its unbiased exponent.
+   #
+   # Zero operands have already been handled.
+   # ---------------------------------------------
+
+   # Normalize numerator.
    @IF_EQ_AV 0 ExpA
       @MA2V -126 UnbiasedA
+
+:FP32_DIV_NORMALIZE_A
+      @PUSHI MantA+2
+      @AND 0x0080
+      @IF_NOTZERO
+         @POPNULL
+         @JMP FP32_DIV_NORMALIZE_A_DONE
+      @ENDIF
+      @POPNULL
+
+      # Shift the 32-bit significand left.
+      @PUSHI MantA
+      @SHL
+      @POPI MantA
+
+      @PUSHI MantA+2
+      @RLTC
+      @POPI MantA+2
+
+      @DECI UnbiasedA
+      @JMP FP32_DIV_NORMALIZE_A
+
+:FP32_DIV_NORMALIZE_A_DONE
+
    @ELSE
       @PUSHI ExpA
       @SUB 127
       @POPI UnbiasedA
    @ENDIF
 
+   # Normalize denominator.
    @IF_EQ_AV 0 ExpB
       @MA2V -126 UnbiasedB
+
+:FP32_DIV_NORMALIZE_B
+      @PUSHI MantB+2
+      @AND 0x0080
+      @IF_NOTZERO
+         @POPNULL
+         @JMP FP32_DIV_NORMALIZE_B_DONE
+      @ENDIF
+      @POPNULL
+
+      # Shift the 32-bit significand left.
+      @PUSHI MantB
+      @SHL
+      @POPI MantB
+
+      @PUSHI MantB+2
+      @RLTC
+      @POPI MantB+2
+
+      @DECI UnbiasedB
+      @JMP FP32_DIV_NORMALIZE_B
+
+:FP32_DIV_NORMALIZE_B_DONE
+
    @ELSE
       @PUSHI ExpB
       @SUB 127
       @POPI UnbiasedB
    @ENDIF
-
    # Division exponent = ExpA - ExpB.
    @PUSHI UnbiasedA
    @SUBI UnbiasedB
@@ -1342,25 +1748,17 @@ G FP2S_EXTRACT_DIGITS
 # ===================================
 
 # This is the workspace structure
-:FPWorkSpace
+::FPWorkSpace "012345678"
+::FPWorkSpaceDigitCount 0
+::FPWorkSpaceExponent10 0
+::FPWorkSpaceGuardDigit 0
+::FPWorkSpaceSticky 0
 =FPW_Digits 0
-"012345678"   # Max 9 significate decimal digits
-:Here
-=FPW_DigitCount Here-FPWorkSpace
-0
-:Here
-=FPW_Exponent10 Here-FPWorkSpace
-0
-:Here
-=FPW_GuardDigit Here-FPWorkSpace
-0
-:Here
-=FPW_Sticky Here-FPWorkSpace
-0
-:Here
-=FPW_Size Here-FPWorkSpace
-
-
+=FPW_DigitCount FPWorkSpaceDigitCount-FPWorkSpace
+=FPW_Exponent10 FPWorkSpaceExponent10-FPWorkSpace
+=FPW_GuardDigit FPWorkSpaceGuardDigit-FPWorkSpace
+=FPW_Sticky FPWorkSpaceSticky-FPWorkSpace
+=FPW_Size FPW_Sticky+2
 
 @FUNCTION FP2S
 :FP2S
@@ -1371,8 +1769,6 @@ G FP2S_EXTRACT_DIGITS
     @Local MaxStrSize
     @Local ReturnCode
     @Local Sign
-    @Local Exponent
-    @Local32 Fraction
     @Local DecExp
     @Local StrPtr
     @Local DigitCount
@@ -1400,61 +1796,51 @@ G FP2S_EXTRACT_DIGITS
     @PUSH 0
     @POPII String    # Null String
 
-    # Classify Input
-    @PUSHI FPIn+2
-    @AND 0x8000
-    @IF_NOTZERO  @MA2V 1 Sign @ELSE @MA2V 0 Sign @ENDIF
-    @POPNULL
-
-    @PUSHI FPIn+2
-    @AND 0x7f80    # Bits 23:30 of high word
-    @SHRN 7
-    @POPI Exponent
-
-    @PUSHI FPIn
-    @POPI Fraction   # All of low word
-    @PUSHI FPIn+2
-    @AND 0x7f        # Bits 16:22 of high word
-    @POPI Fraction+2
-
-    @IF_EQ_AV 255 Exponent
-       @Call32(VA) CMP32U Fraction $$$0
-       @IF32_NE
+    @IF_FP_SpecialI FPIn
+       # Preserve the Flags32 result of comparing the fraction with zero.
+       @IF_FP_NaNI FPIn
+          @MA2V 0 Flags32
           @MA2V ERROR_NAN_CODE ReturnCode
        @ELSE
+          @MA2V Z32Flag Flags32
           @MA2V ERROR_INFINITY_CODE ReturnCode
        @ENDIF
        @JMP FP2S_EXIT
     @ENDIF
-    # Handle Zero
-    @IF_EQ_AV 0 Exponent
-       @Call32(VA) CMP32U Fraction $$$0
-       @IF32_EQ
-           @IF_NEQ_AV 0 Sign
-              @MA2V 2 OutputLength
-           @ELSE
-              @MA2V 1 OutputLength
-           @ENDIF
-           @PUSHI OutputLength
-           @ADD 1
-           @IF_GT_V MaxStrSize
-               @POPNULL
-               @MA2V ERROR_INVALID_SIZE ReturnCode
-               @JMP FP2S_EXIT
-           @ENDIF
-           @POPNULL
-           @MV2V String StrPtr
 
-           @IF_NEQ_AV 0 Sign
-              @PUSH "-\0"
-              @STOREBII StrPtr
-             @INCI StrPtr
-          @ENDIF
-          @PUSH "0\0"
-          @POPII StrPtr
-          @MV2V OutputLength ReturnCode
+    @IF_FP_SignSetI FPIn
+       @MA2V 1 Sign
+    @ELSE
+       @MA2V 0 Sign
+    @ENDIF
+
+    @IF_FP_ZeroI FPIn
+       # Preserve the Flags32 result of comparing the fraction with zero.
+       @MA2V Z32Flag Flags32
+       @IF_NEQ_AV 0 Sign
+          @MA2V 2 OutputLength
+       @ELSE
+          @MA2V 1 OutputLength
+       @ENDIF
+       @PUSHI OutputLength
+       @ADD 1
+       @IF_GT_V MaxStrSize
+          @POPNULL
+          @MA2V ERROR_INVALID_SIZE ReturnCode
           @JMP FP2S_EXIT
        @ENDIF
+       @POPNULL
+       @MV2V String StrPtr
+
+       @IF_NEQ_AV 0 Sign
+          @PUSH "-\0"
+          @STOREBII StrPtr
+          @INCI StrPtr
+       @ENDIF
+       @PUSH "0\0"
+       @POPII StrPtr
+       @MV2V OutputLength ReturnCode
+       @JMP FP2S_EXIT
     @ENDIF
     
     # Clear Sign bit
@@ -1774,9 +2160,6 @@ G FP2S_EXTRACT_DIGITS
 #   FloatOut: FP32 in range [1.0, 10.0)
 #   DecExp: signe 16 bit integer
 # ====================================
-# Get32OffSet(TableEntryAddress, Offset_Constant):(Stack:Low,High)
-M Get32OffSet @PUSHI %1 @ADD %2 @PUSHS @PUSHI %1 @ADD %2+2 @PUSHS
-M GetOffset @PUSHI %1 @ADD %2 @PUSHS
 @FUNCTION FP2S_NORMALIZE_DECIMAL
 :FP2S_NORMALIZE_DECIMAL
 @PUSHRETURN
@@ -1845,14 +2228,25 @@ M GetOffset @PUSHI %1 @ADD %2 @PUSHS
 
 @RET
 
-:PowerStepTable
 # Positive Power  Inverse Power   Step
-0xC5AE 0x749D     0xB11F 0x0A4F   32
-0x1BCA 0x5A0E     0x9595 0x24E6   16
-0xBC20 0x4CBE     0xCC77 0x322B    8
-0x4000 0x461C     0xB717 0x38D1    4
-0x0000 0x42C8     0xD70A 0x3C23    2
-0x0000 0x4120     0xCCCD 0x3DCC    1
+::PowerStepTable $$$0x749dc5ae
+::__ $$$0x0a4fb11f
+::__ 32
+::__ $$$0x5a0e1bca
+::__ $$$0x24e69595
+::__ 16
+::__ $$$0x4cbebc20
+::__ $$$0x322bcc77
+::__ 8
+::__ $$$0x461c4000
+::__ $$$0x38d1b717
+::__ 4
+::__ $$$0x42c80000
+::__ $$$0x3c23d70a
+::__ 2
+::__ $$$0x41200000
+::__ $$$0x3dcccccd
+::__ 1
 
 @ENDFUNCTION
 
@@ -2479,7 +2873,6 @@ M GetOffset @PUSHI %1 @ADD %2 @PUSHS
 # Round discarded digits to nearest even.
 # ==========================================
 
-M S2FP_ADVANCE @INCI StrPtr @LOADBII StrPtr @POPI CurChar
 
 @FUNCTION S2FP_CODE
 :S2FP_CODE
@@ -2827,30 +3220,17 @@ M S2FP_ADVANCE @INCI StrPtr @LOADBII StrPtr @POPI CurChar
    # Exponent field of 255.
    # ======================================
 
-   @PUSHI Result+2
-   @AND 0x7f80
-
-   @IF_EQ_A 0x7f80
-      @POPNULL
+   @IF_FP_SpecialI Result
       @MA2V FP_OVERFLOW Status
       @JMP S2FP_CODE_EXIT
    @ENDIF
-   @POPNULL
 
    # ======================================
    # Check underflow to zero.
    # ======================================
 
-   @PUSHI Result
-   @PUSHI Result+2
-   @AND 0x7fff
-   @ORS
-
-   @IF_ZERO
-      @POPNULL
+   @IF_FP_ZeroI Result
       @MA2V FP_UNDERFLOW Status
-   @ELSE
-      @POPNULL
    @ENDIF
 
 :S2FP_CODE_EXIT
@@ -2921,7 +3301,7 @@ M S2FP_ADVANCE @INCI StrPtr @LOADBII StrPtr @POPI CurChar
 
     # Reject Infinity and NaN.
 
-    @IF_EQ_AV 255 Exponent
+    @IF_FP_SpecialI Value
        @MA2V FP_INVALID ReturnCode
        @JMP FPTOINT_CORE_EXIT
     @ENDIF
@@ -2972,7 +3352,7 @@ M S2FP_ADVANCE @INCI StrPtr @LOADBII StrPtr @POPI CurChar
 @ENDFUNCTION
 
 # =================================
-# FPTOI32(float Value):(int Result, int Status)
+# FPTOI32(float Value):(int Result)
 # =================================
 @FUNCTION FPTOI32
 :FPTOI32
@@ -3007,14 +3387,13 @@ M S2FP_ADVANCE @INCI StrPtr @LOADBII StrPtr @POPI CurChar
        @M32A2V $$$0 Value
     @ENDIF
     @PUSH32I(V) Value
-    @PUSHI Status
 @EndLocals
 @POPRETURN
 @RET
 @ENDFUNCTION
 
 # =================================
-# FPTOI32U(float Value):(int Result, int Status)
+# FPTOI32U(float Value):(int Result)
 # =================================
 @FUNCTION FPTOI32U
 :FPTOI32U
@@ -3041,7 +3420,6 @@ M S2FP_ADVANCE @INCI StrPtr @LOADBII StrPtr @POPI CurChar
        @M32A2V $$$0 Value    
     @ENDIF
     @PUSH32I(V) Value
-    @PUSHI Status
 @EndLocals
 @POPRETURN
 @RET
@@ -3100,22 +3478,12 @@ M S2FP_ADVANCE @INCI StrPtr @LOADBII StrPtr @POPI CurChar
 
    @POP32I(V) Value
 
-   @PUSHI Value+2
-   @AND 0x7fff
-   @ORI Value
-   
-   @IF_ZERO
-      @POPNULL
+   @IF_FP_ZeroI Value
       @PUSH 0
    @ELSE
-      @POPNULL
-      @PUSHI Value+2
-      @AND 0x8000
-      @IF_NOTZERO
-         @POPNULL
+      @IF_FP_SignSetI Value
          @PUSH -1
       @ELSE
-         @POPNULL
          @PUSH 1
       @ENDIF
    @ENDIF
@@ -3212,18 +3580,12 @@ M S2FP_ADVANCE @INCI StrPtr @LOADBII StrPtr @POPI CurChar
     @Call32(V) FP_TRUNC Value
     @POP32I(V) Result
 
-    @PUSHI Result+2
-    @AND 0x8000
-    @IF_NOTZERO
-       @POPNULL
-
+    @IF_FP_SignSetI Result
        @Call32(VV) CMP32U Value Result
        @IF32_NEQ
           @Call32(VV) FP_SUB Result FP32_CONST_1
           @POP32I(V) Result
        @ENDIF
-    @ELSE
-       @POPNULL
     @ENDIF
 
     @PUSH32I(V) Result
@@ -3245,7 +3607,6 @@ M S2FP_ADVANCE @INCI StrPtr @LOADBII StrPtr @POPI CurChar
 # Uses Horner's method.
 # ====================================
 
-M DEC4I @PUSHI %1 @SUB 4 @POPI %1
 
 @FUNCTION FP_POLY
 :FP_POLY
@@ -3346,6 +3707,12 @@ M DEC4I @PUSHI %1 @SUB 4 @POPI %1
         @JMP FP_SCALE2_EXIT
     @ENDIF
 
+    # Infinity and NaN remain unchanged.
+
+    @IF_FP_SpecialI Value
+        @JMP FP_SCALE2_EXIT
+    @ENDIF
+
     # Extract the biased exponent.
 
     @PUSHI Value+2
@@ -3353,22 +3720,11 @@ M DEC4I @PUSHI %1 @SUB 4 @POPI %1
     @SHRN 7
     @POPI Exp
 
-    # Infinity and NaN remain unchanged.
-
-    @IF_EQ_AV 255 Exp
-        @JMP FP_SCALE2_EXIT
-    @ENDIF
-
     # Preserve positive and negative zero.
 
-    @PUSHI Value+2
-    @AND 0x7fff
-    @ORI Value
-    @IF_ZERO
-        @POPNULL
+    @IF_FP_ZeroI Value
         @JMP FP_SCALE2_EXIT
     @ENDIF
-    @POPNULL
 
     # Bound Power before exponent arithmetic.
     # Prevent signed 16-bit exponent overflow.
@@ -3528,7 +3884,6 @@ M DEC4I @PUSHI %1 @SUB 4 @POPI %1
 @PUSHRETURN
 @Locals
    @Local32 Value
-   @Local Sign
    @Local Exponent
    @Local32 Mantissa
    @Local32 Root
@@ -3538,31 +3893,12 @@ M DEC4I @PUSHI %1 @SUB 4 @POPI %1
 
    @POP32I(V) Value
 
-   @Call32(V) FP32_UNPACK Value
-   @POPI4 Mantissa+2 Mantissa Exponent Sign
-
    # ---------------------------------
-   # Infinity and NaN
+   # Preserve NaN payloads and positive infinity.
    # ---------------------------------
 
-   @IF_EQ_AV 255 Exponent
-
-      # Nonzero fraction indicates NaN.
-      # Preserve original NaN payload.
-
-      @PUSHI Mantissa+2
-      @AND 0x007f
-      @ORI Mantissa
-      @IF_NOTZERO
-         @POPNULL
-         @PUSH32I(V) Value
-         @JMP FP_SQRT_EXIT
-      @ENDIF
-      @POPNULL
-
-      # Negative infinity is invalid.
-
-      @IF_NEQ_AV 0 Sign
+   @IF_FP_SpecialI Value
+      @IF_FP_NegInfI Value
          @M32V2V FP32_CONST_NAN Value
       @ENDIF
 
@@ -3574,25 +3910,24 @@ M DEC4I @PUSHI %1 @SUB 4 @POPI %1
    # Preserve signed zero.
    # ---------------------------------
 
-   @PUSHI Value+2
-   @AND 0x7fff
-   @ORI Value
-   @IF_ZERO
-      @POPNULL
+   @IF_FP_ZeroI Value
       @PUSH32I(V) Value
       @JMP FP_SQRT_EXIT
    @ENDIF
-   @POPNULL
 
    # ---------------------------------
    # Negative finite input.
    # ---------------------------------
 
-   @IF_NEQ_AV 0 Sign
+   @IF_FP_SignSetI Value
       @M32V2V FP32_CONST_NAN Value
       @PUSH32I(V) Value
       @JMP FP_SQRT_EXIT
    @ENDIF
+
+   @Call32(V) FP32_UNPACK Value
+   @POPI3 Mantissa+2 Mantissa Exponent
+   @POPNULL                    # Discard the unpacked sign.
 
    # ---------------------------------
    # Convert to unbiased exponent.
@@ -3742,8 +4077,1013 @@ M DEC4I @PUSHI %1 @SUB 4 @POPI %1
 @POPRETURN
 @RET
 @ENDFUNCTION
-   
-   
+# =================================
+# FP_Decompose(V): (Sign, Exponent, MantissaFP32)
+#
+# Decomposes a finite, nonzero FP32 value.
+#
+# Value = (-1)^Sign * Mantissa * 2^Exponent
+#
+# Sign:     0 or 1
+# Exponent: Signed 16-bit integer
+# Mantissa: Positive FP32, 1.0 <= M < 2.0
+#
+# Caller must exclude Zero, INF and NaN.
+# =================================
+G FP_Decompose
 
+@FUNCTION FP_Decompose
+:FP_Decompose
+@PUSHRETURN
+@Locals
+   @Local32 Mantissa
+   @Local Exponent
+   @Local Sign
+
+   @CALL FP32_UNPACK
+   @POPI4 Mantissa+2 Mantissa Exponent Sign
+
+   @IF_EQ_AV 0 Exponent
+
+      # Normalize subnormal values.
+
+      @MA2V -126 Exponent
+      @PUSHI Mantissa+2
+      @AND 0x80
+      @WHILE_ZERO
+         @POPNULL
+         @Call32(V) SHL32_1 Mantissa
+         @POP32I(V) Mantissa
+         @DECI Exponent
+         @PUSHI Mantissa+2
+         @AND 0x80
+      @ENDWHILE
+      @POPNULL
+
+   @ELSE
+
+      # Remove exponent bias.
+
+      @PUSHI Exponent
+      @SUB 127
+      @POPI Exponent
+
+   @ENDIF
+
+   # Convert integer significand to FP32.
+   # Remove implicit bit and insert exponent 127.
+
+   @PUSHI Mantissa+2
+   @AND 0x007f
+   @OR 0x3f80
+   @POPI Mantissa+2
+
+   @PUSHI2 Sign Exponent
+   @PUSH32I(V) Mantissa
+
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION  
+# ==================================
+# FP_LOG2(Float Val):Float Value
+#
+# Return base 2 logarithm.
+#
+# X = M * 2^K
+# LOG2(X) = K + LOG2(M)
+#
+# Z = (M-1)/(M+1)
+# LOG2(M) = Z * P(Z*Z) * (2/LN(2))
+# ==================================
+G FP_LOG2
+
+@FUNCTION FP_LOG2
+:FP_LOG2
+@PUSHRETURN
+@Locals
+    @Local32 Value
+    @Local32 Result
+    @Local32 Mantissa
+    @Local Exponent
+    @Local Sign
+    @Local32 ZVar
+    @Local32 Z2Var
+    @Local32 PVar
+    @Local32 FVar
+
+    @POP32I(V) Value
+
+    # --------------------------------
+    # Handle special values.
+    # --------------------------------
+
+    @IF_FP_NaNI Value
+       @M32V2V Value Result
+       @JMP FP_LOG2_EXIT
+    @ENDIF
+
+    @IF_FP_ZeroI Value
+       @MA2V FP_DIVZERO FP_Status
+       @M32V2V FP32_CONST_NEGINF Result
+       @JMP FP_LOG2_EXIT
+    @ENDIF
+
+    @IF_FP_SignSetI Value
+       @MA2V FP_INVALID FP_Status
+       @M32V2V FP32_CONST_NAN Result
+       @JMP FP_LOG2_EXIT
+    @ENDIF
+
+    @IF_FP_InfI Value
+       @M32V2V FP32_CONST_INF Result
+       @JMP FP_LOG2_EXIT
+    @ENDIF
+
+    # --------------------------------
+    # Decompose input.
+    # --------------------------------
+
+    @Call32(V) FP_Decompose Value
+    @POPI4 Mantissa+2 Mantissa Exponent Sign
+
+    # Exact powers of two.
+
+    @IF_FP_OneI Mantissa
+       @Call(V) I16TOFP Exponent
+       @POP32I(V) Result
+       @JMP FP_LOG2_EXIT
+    @ENDIF
+
+    # --------------------------------
+    # Range reduction.
+    #
+    # If M > SQRT(2):
+    #    M = M / 2
+    #    K = K + 1
+    #
+    # Division by 2 is accomplished
+    # by adjusting the FP32 exponent.
+    # --------------------------------
+
+    @Call32(VV) FP_CMP Mantissa FP32_CONST_SQRT2
+    @IF32_GT
+       @PUSHI Mantissa+2
+       @SUB 0x0080
+       @POPI Mantissa+2
+       @INCI Exponent
+    @ENDIF
+
+    # --------------------------------
+    # Z = (M-1)/(M+1)
+    # --------------------------------
+
+    @Call32(VV) FP_SUB Mantissa FP32_CONST_1
+    @Call32(VV) FP_ADD Mantissa FP32_CONST_1
+    @CALL FP_DIV
+    @POP32I(V) ZVar
+
+    # Z2 = Z * Z
+
+    @Call32(VV) FP_MUL ZVar ZVar
+    @POP32I(V) Z2Var
+
+    # --------------------------------
+    # Polynomial evaluation.
+    # --------------------------------
+
+    @PUSH32I(V) Z2Var
+    @PUSH LOG2_COEFFICIENTS
+    @PUSH LOG2_COEFFICIENTS_COUNT
+    @CALL FP_POLY
+    @POP32I(V) PVar
+
+    # --------------------------------
+    # F = Z * P * (2/LN(2))
+    # --------------------------------
+
+    @Call32(VV) FP_MUL ZVar PVar
+    @PUSH32I(V) FP32_CONST_2ovrLN2
+    @CALL FP_MUL
+    @POP32I(V) FVar
+
+    # --------------------------------
+    # Result = FLOAT(Exponent) + F
+    # --------------------------------
+
+    @Call(V) I16TOFP Exponent
+    @PUSH32I(V) FVar
+    @CALL FP_ADD
+    @POP32I(V) Result
+
+:FP_LOG2_EXIT
+    @PUSH32I(V) Result
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
+# ===========================
+# FP_EXP2(Value):Result
+# Calculates 2^x
+#
+# Value:    Float32 input
+# Result:   Float32 output
+# Exponent: Signed 16-bit integer
+# Fraction: Reduced fractional exponent
+# ===========================
+
+@FUNCTION FP_EXP2
+:FP_EXP2
+@PUSHRETURN
+@Locals
+   @Local32 Value
+   @Local32 Result
+   @Local Exponent
+   @Local32 Fraction
+
+   @POP32I(V) Value
+
+   # Handle NaN.
+
+   @IF_FP_NaNI Value
+      @M32V2V Value Result
+      @JMP FP_EXP2_EXIT
+   @ENDIF
+
+   # Handle positive and negative infinity.
+
+   @IF_FP_InfI Value
+      @IF_FP_SignSetI Value
+         @M32V2V FP32_CONST_0 Result
+         @JMP FP_EXP2_EXIT
+      @ELSE
+         @M32V2V FP32_CONST_INF Result
+         @JMP FP_EXP2_EXIT
+      @ENDIF
+   @ENDIF
+
+   # 2^0 = 1, including negative zero.
+
+   @IF_FP_ZeroI Value
+      @M32V2V FP32_CONST_1 Result
+      @JMP FP_EXP2_EXIT
+   @ENDIF
+
+   # Check for overflow.
+
+   @Call32(VV) FP_CMP Value FP32_CONST_128
+   @IF32_GE
+      @MA2V FP_OVERFLOW FP_Status
+      @M32V2V FP32_CONST_INF Result
+      @JMP FP_EXP2_EXIT
+   @ENDIF
+
+   # Check for underflow to zero.
+
+   @Call32(VV) FP_CMP Value FP32_CONST_Neg150
+   @IF32_LE
+      @MA2V FP_UNDERFLOW FP_Status
+      @M32V2V FP32_CONST_0 Result
+      @JMP FP_EXP2_EXIT
+   @ENDIF
+
+   # Extract integer exponent.
+   # Range checks guarantee it fits in 16 bits.
+
+   @Call32(V) FPTOI32 Value
+   @POPNULL
+   @POPI Exponent
+
+   # Fraction = Value - FLOAT(Exponent)
+
+   @PUSH32I(V) Value
+   @Call(V) I16TOFP Exponent
+   @CALL FP_SUB
+   @POP32I(V) Fraction
+
+   # Reduce fractional exponent to [-0.5, +0.5].
+
+   @Call32(VV) FP_CMP Fraction FP32_CONST_HALF
+   @IF32_GT
+      @INCI Exponent
+      @Call32(VV) FP_SUB Fraction FP32_CONST_1
+      @POP32I(V) Fraction
+   @ELSE
+      @Call32(VV) FP_CMP Fraction FP32_CONST_NegHALF
+      @IF32_LT
+         @DECI Exponent
+         @Call32(VV) FP_ADD Fraction FP32_CONST_1
+         @POP32I(V) Fraction
+      @ENDIF
+   @ENDIF
+
+   # Exact integer exponent fast path.
+
+   @IF_FP_ZeroI Fraction
+      @Call32(VV16) FP_SCALE2 FP32_CONST_1 Exponent
+      @POP32I(V) Result
+      @JMP FP_EXP2_EXIT
+   @ENDIF
+
+   # Calculate 2^Fraction using polynomial.
+   # Leave the result on the stack.
+
+   @PUSH32I(V) Fraction
+   @PUSH EXP2_COEFFICIENTS
+   @PUSH EXP2_COEFFICIENTS_COUNT
+   @CALL FP_POLY
+
+   # Scale polynomial result by 2^Exponent.
+
+   @PUSHI Exponent
+   @CALL FP_SCALE2
+   @POP32I(V) Result
+
+:FP_EXP2_EXIT
+   @PUSH32I(V) Result
+
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
+# =================================
+# FP_LOG(Value):Result
+# Natural logarithm
+# =================================
+G FP_LOG
+@FUNCTION FP_LOG
+:FP_LOG
+@PUSHRETURN
+@Locals
+   @Local32 Value
+   @Local32 Result
+
+   @POP32I(V) Value
+
+   @Call32(V) FP_LOG2 Value
+   @POP32I(V) Result
+
+   # Preserve NaN and its payload.
+   @IF_FP_NaNI Result
+      @JMP FP_LOG_EXIT
+   @ENDIF
+
+   # Preserve positive or negative infinity.
+   @IF_FP_InfI Result
+      @JMP FP_LOG_EXIT
+   @ENDIF
+
+   # Ordinary finite result.
+   @Call32(VV) FP_MUL Result FP32_CONST_LN2
+   @POP32I(V) Result
+
+:FP_LOG_EXIT
+   @PUSH32I(V) Result
+
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
+# =================================
+# FP_LOG10(Value):Result
+# Common logarithm
+# =================================
+G FP_LOG10
+@FUNCTION FP_LOG10
+:FP_LOG10
+@PUSHRETURN
+@Locals
+   @Local32 Value
+   @Local32 Result
+
+   @POP32I(V) Value
+
+   @Call32(V) FP_LOG2 Value
+   @POP32I(V) Result
+
+   @IF_FP_NaNI Result
+      @JMP FP_LOG10_EXIT
+   @ENDIF
+
+   @IF_FP_InfI Result
+      @JMP FP_LOG10_EXIT
+   @ENDIF
+
+   @Call32(VV) FP_MUL Result FP32_CONST_LOG10_2
+   @POP32I(V) Result
+
+:FP_LOG10_EXIT
+   @PUSH32I(V) Result
+
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
+
+# =================================
+# FP_EXP(Value):Result
+# Natural exponential
+# =================================
+G FP_EXP
+@FUNCTION FP_EXP
+:FP_EXP
+@PUSHRETURN
+@Locals
+   @Local32 Value
+
+   @POP32I(V) Value
+
+   # FP_EXP2 already handles NaN and infinity.
+   @IF_FP_NaNI Value
+      @JMP FP_EXP_CALCULATE
+   @ENDIF
+
+   @IF_FP_InfI Value
+      @JMP FP_EXP_CALCULATE
+   @ENDIF
+
+   @Call32(VV) FP_MUL Value FP32_CONST_LOG2E
+   @POP32I(V) Value
+
+:FP_EXP_CALCULATE
+   @Call32(V) FP_EXP2 Value
+
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
+# =================================
+# FP_POWI(Float32 Base, Int16 Exponent):Float32
+#
+# Integer exponentiation by squaring.
+#
+# ExponentMag is an unsigned 16-bit integer,
+# allowing an exponent range of -32768 to 32767.
+#
+# ResultSign is determined from the original
+# base sign and exponent parity. All arithmetic
+# is then performed using positive magnitudes.
+# =================================
+G FP_POWI
+@FUNCTION FP_POWI
+:FP_POWI
+@PUSHRETURN
+@Locals
+   @Local32 Base
+   @Local Exponent
+   @Local32 Result
+   @Local ExponentMag
+   @Local ResultSign
+
+   @POPI Exponent
+   @POP32I(V) Base
+
+   @M32V2V FP32_CONST_1 Result
+   @MA2V 0 ResultSign
+
+   # ---------------------------------
+   # Any base raised to zero returns 1.
+   # Includes zero, infinity and NaN.
+   # ---------------------------------
+   @IF_EQ_AV 0 Exponent
+      @JMP FP_POWI_EXIT
+   @ENDIF
+
+   # ---------------------------------
+   # Preserve NaN, including its sign
+   # and payload.
+   # ---------------------------------
+   @IF_FP_NaNI Base
+      @M32V2V Base Result
+      @JMP FP_POWI_EXIT
+   @ENDIF
+
+   # ---------------------------------
+   # Determine final result sign.
+   # Negative base with odd exponent
+   # produces a negative result.
+   # ---------------------------------
+   @IF_FP_SignSetI Base
+      @PUSHI Exponent
+      @AND 1
+      @IF_NOTZERO
+         @MA2V 1 ResultSign
+      @ENDIF
+      @POPNULL
+   @ENDIF
+
+   # Remove sign from Base.
+   # All remaining calculations use
+   # positive floating-point magnitudes.
+   @PUSHI Base+2
+   @AND 0x7fff
+   @POPI Base+2
+
+   # ---------------------------------
+   # Zero raised to an integer power.
+   #
+   # Positive exponent: zero
+   # Negative exponent: infinity
+   # ---------------------------------
+   @IF_FP_ZeroI Base
+      @PUSHI Exponent
+      @IF_LT_A 0
+         @MA2V FP_DIVZERO FP_Status
+         @M32V2V FP32_CONST_INF Result
+      @ELSE
+         @M32V2V FP32_CONST_0 Result
+      @ENDIF
+      @POPNULL      
+      @JMP FP_POWI_EXIT
+   @ENDIF
+
+   # ---------------------------------
+   # Infinity raised to an integer power.
+   #
+   # Positive exponent: infinity
+   # Negative exponent: zero
+   # ---------------------------------
+   @IF_FP_InfI Base
+      @PUSHI Exponent
+      @IF_LT_A 0
+         @M32V2V FP32_CONST_0 Result
+      @ELSE
+         @M32V2V FP32_CONST_INF Result
+      @ENDIF
+      @POPNULL
+      @JMP FP_POWI_EXIT
+   @ENDIF
+
+   # ---------------------------------
+   # Magnitude of one always returns one.
+   # Original sign is restored at exit.
+   # Handles both +1 and -1.
+   # ---------------------------------
+   @IF_FP_OneI Base
+      @M32V2V FP32_CONST_1 Result
+      @JMP FP_POWI_EXIT
+   @ENDIF
+
+   # ---------------------------------
+   # Prepare exponent magnitude.
+   #
+   # For negative exponents, invert Base
+   # before performing exponentiation.
+   #
+   # Base^(-Exponent) = (1/Base)^Exponent
+   # ---------------------------------
+   @PUSHI Exponent
+   @IF_LT_A 0
+      @POPNULL
+
+      @Call32(VV) FP_DIV FP32_CONST_1 Base
+      @POP32I(V) Base
+
+      # Check for reciprocal overflow.
+      @IF_FP_InfI Base
+         @M32V2V Base Result
+         @JMP FP_POWI_EXIT
+      @ENDIF
+
+      # Check for reciprocal underflow.
+      @IF_FP_ZeroI Base
+         @M32V2V Base Result
+         @JMP FP_POWI_EXIT
+      @ENDIF
+
+      # Obtain unsigned exponent magnitude.
+      # -32768 becomes unsigned 32768.
+      @PUSHI Exponent
+      @COMP2
+      @POPI ExponentMag
+
+   @ELSE
+      @POPNULL
+      @MV2V Exponent ExponentMag
+   @ENDIF
+
+   # ---------------------------------
+   # Exponentiation by squaring.
+   #
+   # For each set bit in ExponentMag,
+   # multiply Result by the current Base.
+   #
+   # Shift ExponentMag right and square
+   # Base for the next iteration.
+   # ---------------------------------
+   @WHILE_NEQ_AV 0 ExponentMag
+
+      # Test least significant exponent bit.
+      @PUSHI ExponentMag
+      @AND 1
+      @IF_NOTZERO
+         @Call32(VV) FP_MUL Result Base
+         @POP32I(V) Result
+      @ENDIF
+      @POPNULL
+
+      # Stop if Result has overflowed.
+      @IF_FP_InfI Result
+         @JMP FP_POWI_EXIT
+      @ENDIF
+
+      # Stop if Result has underflowed
+      # completely to zero.
+      @IF_FP_ZeroI Result
+         @JMP FP_POWI_EXIT
+      @ENDIF
+
+      # Advance to next exponent bit.
+      @PUSHI ExponentMag
+      @SHR
+      @POPI ExponentMag
+
+      # Only square Base if more exponent
+      # bits remain to be processed.
+      @IF_NEQ_AV 0 ExponentMag
+
+         @Call32(VV) FP_MUL Base Base
+         @POP32I(V) Base
+
+         # Stop if Base has overflowed.
+         @IF_FP_InfI Base
+            @M32V2V Base Result
+            @JMP FP_POWI_EXIT
+         @ENDIF
+
+         # Stop if Base has underflowed
+         # completely to zero.
+         @IF_FP_ZeroI Base
+            @M32V2V Base Result
+            @JMP FP_POWI_EXIT
+         @ENDIF
+
+      @ENDIF
+
+   @ENDWHILE
+
+   # ---------------------------------
+   # Restore final result sign.
+   #
+   # Applies equally to normal numbers,
+   # subnormal numbers, zero and infinity.
+   # ---------------------------------
+:FP_POWI_EXIT
+   @IF_NEQ_AV 0 ResultSign
+      @PUSHI Result+2
+      @OR 0x8000
+      @POPI Result+2
+   @ENDIF
+
+   @PUSH32I(V) Result
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+   
+# =================================
+# FP_POW(Float32 Base, Float32 Exponent):Float32
+#
+# General floating-point exponentiation.
+#
+# Integer exponents within signed Int16 range
+# are delegated to FP_POWI.
+#
+# Other exponents use:
+#
+#   Base^Exponent =
+#       EXP2(Exponent * LOG2(ABS(Base)))
+#
+# Negative finite bases require integer
+# exponents.
+#
+# IsInteger:  0 = fractional, 1 = integer
+# IsOdd:      0 = even or fractional, 1 = odd
+# ResultSign: 0 = positive, 1 = negative
+# =================================
+G FP_POW
+@FUNCTION FP_POW
+:FP_POW
+@PUSHRETURN
+@Locals
+   @Local32 Base
+   @Local32 Exponent
+   @Local32 Result
+   @Local32 BaseMagnitude
+   @Local32 ExponentMagnitude
+   @Local32 TruncatedExponent
+   @Local32 ScaledExponent
+
+   @Local IntegerExponent
+   @Local IsInteger
+   @Local IsOdd
+   @Local ResultSign
+
+   @POP32I(V) Exponent
+   @POP32I(V) Base
+
+   @M32V2V FP32_CONST_1 Result
+
+   @MA2V 0 IsInteger
+   @MA2V 0 IsOdd
+   @MA2V 0 ResultSign
+
+   # ---------------------------------
+   # Any base raised to zero returns 1.
+   # ---------------------------------
+   @IF_FP_ZeroI Exponent
+      @JMP FP_POW_EXIT
+   @ENDIF
+
+   # ---------------------------------
+   # Positive one raised to any
+   # exponent returns 1.
+   # ---------------------------------
+   @IF_FP_OneI Base
+      @JMP FP_POW_EXIT
+   @ENDIF
+
+   # ---------------------------------
+   # Preserve NaN sign and payload.
+   # ---------------------------------
+   @IF_FP_NaNI Base
+      @M32V2V Base Result
+      @JMP FP_POW_EXIT
+   @ENDIF
+
+   @IF_FP_NaNI Exponent
+      @M32V2V Exponent Result
+      @JMP FP_POW_EXIT
+   @ENDIF
+
+   # ---------------------------------
+   # Obtain absolute magnitudes.
+   # Preserve original operands.
+   # ---------------------------------
+   @M32V2V Base BaseMagnitude
+   @PUSHI BaseMagnitude+2
+   @AND 0x7fff
+   @POPI BaseMagnitude+2
+
+   @M32V2V Exponent ExponentMagnitude
+   @PUSHI ExponentMagnitude+2
+   @AND 0x7fff
+   @POPI ExponentMagnitude+2
+
+   # ---------------------------------
+   # Infinite exponent.
+   #
+   # ABS(Base) == 1 : 1
+   #
+   # ABS(Base) > 1:
+   #   +INF exponent : INF
+   #   -INF exponent : 0
+   #
+   # ABS(Base) < 1:
+   #   +INF exponent : 0
+   #   -INF exponent : INF
+   # ---------------------------------
+   @IF_FP_InfI Exponent
+
+      @IF_FP_OneI BaseMagnitude
+         @JMP FP_POW_EXIT
+      @ENDIF
+
+      @IF_FP_InfI BaseMagnitude
+         @IF_FP_SignSetI Exponent
+            @M32V2V FP32_CONST_0 Result
+         @ELSE
+            @M32V2V FP32_CONST_INF Result
+         @ENDIF
+         @JMP FP_POW_EXIT
+      @ENDIF
+
+      @Call32(VV) FP_CMP BaseMagnitude FP32_CONST_1
+      @IF32_GT
+
+         @IF_FP_SignSetI Exponent
+            @M32V2V FP32_CONST_0 Result
+         @ELSE
+            @M32V2V FP32_CONST_INF Result
+         @ENDIF
+
+      @ELSE
+
+         @IF_FP_SignSetI Exponent
+            @M32V2V FP32_CONST_INF Result
+         @ELSE
+            @M32V2V FP32_CONST_0 Result
+         @ENDIF
+
+      @ENDIF
+
+      @JMP FP_POW_EXIT
+   @ENDIF
+
+   # ---------------------------------
+   # Determine if Exponent is integral.
+   #
+   # Do not modify the original exponent.
+   #
+   # Examples:
+   #    0.5  -> TRUNC = 0.0 -> fractional
+   #   -0.5  -> TRUNC = -0  -> fractional
+   #    2.75 -> TRUNC = 2.0 -> fractional
+   #    3.0  -> TRUNC = 3.0 -> integer
+   # ---------------------------------
+   @Call32(V) FP_TRUNC Exponent
+   @POP32I(V) TruncatedExponent
+
+   @Call32(VV) FP_CMP Exponent TruncatedExponent
+   @IF32_EQ
+      @MA2V 1 IsInteger
+   @ENDIF
+
+   # ---------------------------------
+   # Determine integer exponent parity.
+   #
+   # All binary32 integers with magnitude
+   # >= 16777216 (2^24) are even.
+   #
+   # Smaller integers fit within Int32.
+   # ---------------------------------
+   @IF_NEQ_AV 0 IsInteger
+
+      @Call32(VV) FP_CMP ExponentMagnitude FP32_CONST_16777216
+      @IF32_LT
+
+         @Call32(V) FPTOI32 Exponent
+         @POPNULL                 # Discard status
+         @POPNULL                 # Discard high word
+
+         # Low word remains on stack.
+         @AND 1
+         @POPI IsOdd
+
+      @ENDIF
+
+   @ENDIF
+
+   # ---------------------------------
+   # Determine final result sign.
+   #
+   # Negative base with odd integer
+   # exponent produces negative result.
+   # ---------------------------------
+   @IF_FP_SignSetI Base
+      @IF_NEQ_AV 0 IsOdd
+         @MA2V 1 ResultSign
+      @ENDIF
+   @ENDIF
+
+   # ---------------------------------
+   # Zero base.
+   #
+   # Positive exponent: zero
+   # Negative exponent: infinity
+   #
+   # Sign is applied at function exit.
+   # ---------------------------------
+   @IF_FP_ZeroI Base
+
+      @IF_FP_SignSetI Exponent
+         @MA2V FP_DIVZERO FP_Status
+         @M32V2V FP32_CONST_INF Result
+      @ELSE
+         @M32V2V FP32_CONST_0 Result
+      @ENDIF
+
+      @JMP FP_POW_EXIT
+   @ENDIF
+
+   # ---------------------------------
+   # Infinite base.
+   #
+   # Positive exponent: infinity
+   # Negative exponent: zero
+   #
+   # Negative infinity is negative
+   # only for odd integer exponents.
+   # ---------------------------------
+   @IF_FP_InfI Base
+
+      @IF_FP_SignSetI Exponent
+         @M32V2V FP32_CONST_0 Result
+      @ELSE
+         @M32V2V FP32_CONST_INF Result
+      @ENDIF
+
+      @JMP FP_POW_EXIT
+   @ENDIF
+
+   # ---------------------------------
+   # Negative finite base requires
+   # an integer exponent.
+   # ---------------------------------
+   @IF_FP_SignSetI Base
+
+      @IF_EQ_AV 0 IsInteger
+         @MA2V FP_INVALID FP_Status
+         @M32V2V FP32_CONST_NAN Result
+         @JMP FP_POW_EXIT
+      @ENDIF
+
+   @ENDIF
+
+   # ---------------------------------
+   # Handle magnitude of one.
+   #
+   # At this point negative one with
+   # fractional exponent was rejected.
+   # ---------------------------------
+   @IF_FP_OneI BaseMagnitude
+      @M32V2V FP32_CONST_1 Result
+      @JMP FP_POW_EXIT
+   @ENDIF
+
+   # =================================
+   # INTEGER EXPONENT PATH
+   #
+   # Use FP_POWI when exponent fits
+   # within the signed Int16 range.
+   # =================================
+   @IF_NEQ_AV 0 IsInteger
+
+      @Call32(VV) FP_CMP Exponent FP32_CONST_Neg32768
+      @IF32_GE
+
+         @Call32(VV) FP_CMP Exponent FP32_CONST_32767
+         @IF32_LE
+
+            @Call32(V) FPTOI32 Exponent
+            @POPNULL              # Discard status
+            @POPNULL              # Discard high word
+            @POPI IntegerExponent
+
+            # Use positive base magnitude.
+            # Result sign is applied at exit.
+            @Call32(VV16) FP_POWI BaseMagnitude IntegerExponent
+            @POP32I(V) Result
+
+            @JMP FP_POW_EXIT
+
+         @ENDIF
+      @ENDIF
+
+   @ENDIF
+
+   # =================================
+   # GENERAL LOGARITHMIC PATH
+   #
+   # Handles:
+   #   Fractional exponents
+   #   Large integer exponents
+   #
+   # Examples:
+   #   16^0.5  = EXP2(0.5 * 4)  = 4
+   #   16^-0.5 = EXP2(-0.5 * 4) = 0.25
+   #   8^1.5   = EXP2(1.5 * 3)
+   #
+   # Original Float32 Exponent is used.
+   # No integer conversion takes place.
+   # =================================
+   @Call32(V) FP_LOG2 BaseMagnitude
+
+   @PUSH32I(V) Exponent
+   @CALL FP_MUL
+   @POP32I(V) ScaledExponent
+
+   # ---------------------------------
+   # Intermediate multiplication may
+   # overflow for very large exponents.
+   #
+   # FP_EXP2 accepts both positive
+   # and negative infinity.
+   # ---------------------------------
+   @Call32(V) FP_EXP2 ScaledExponent
+   @POP32I(V) Result
+
+   # ---------------------------------
+   # Restore final result sign.
+   # ---------------------------------
+:FP_POW_EXIT
+
+   @IF_NEQ_AV 0 ResultSign
+      @PUSHI Result+2
+      @OR 0x8000
+      @POPI Result+2
+   @ENDIF
+
+   @PUSH32I(V) Result
+
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
   
 ENDBLOCK

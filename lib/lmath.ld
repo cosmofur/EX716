@@ -135,6 +135,12 @@ M Call32(AV) @Insert32(A) V1_%0 %2 @Call(VVVV) %1 V1_%0 V1_%0+2 %3 %3+2
 #
 # Call32(VA) turn second immediate into $$$ and and pass variable as well to Call(VVVV)
 M Call32(VA) @Insert32(A) V2_%0 %3 @Call(VVVV) %1 %2 %2+2 V2_%0 V2_%0+2
+
+? CPU24_SEGMENTED
+# Inline immediate values are in CS. Variable operands still come from DS.
+M Call32(AV) @PUSH32(A) %2 @PUSH32I(V) %3 @CALL %1
+M Call32(VA) @PUSH32I(V) %2 @PUSH32(A) %3 @CALL %1
+ENDBLOCK
 #
 #
 # Call32(VV) when both paramaters or 32b variables

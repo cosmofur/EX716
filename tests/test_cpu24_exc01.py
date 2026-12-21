@@ -16,7 +16,8 @@ class Exc01Tests(unittest.TestCase):
         context.Entry = 0x0234
         context.EntryExplicit = True
         context.InitialDS = 7
-        context.SegmentHighWater = {3: 0x0600, 7: 1}
+        context.SegmentHighWater[3] = 0x0600
+        context.SegmentHighWater[7] = 1
         context.CodeSegments = {3}
         context.DataSegments = {7}
         machine = cpu24.microcpu(0, cpu24.MAXPHYSMEM)

@@ -755,6 +755,7 @@ I basic_eval.asm
 
     @Call(v) ISNumeric CurPtr
     @IF_NOTZERO
+       @MA2V INT_TOKEN TOK
        # Like string we'll just loop until end of number, but unlike string will not error if reach EOL
        @WHILE_NOTZERO
            @POPNULL
@@ -763,10 +764,12 @@ I basic_eval.asm
            @IF_ZERO
               @LOADBII CurPtr
               @IF_EQ_A ".\0"
-                  # It's a float just allow it for now.
-                  @POPNULL    #Remove  "."
-                  @POPNULL    #Remove default 0
-                  @PUSH 1
+                  @POPNULL
+                  @IF_EQ_AV INT_TOKEN TOK
+                      @POPNULL
+                      @MA2V FLOAT_TOKEN TOK
+                      @PUSH 1
+                  @ENDIF
               @ELSE
                   @POPNULL    # Remove non numeric character
                   # Leave zero on stack
@@ -775,7 +778,7 @@ I basic_eval.asm
        @ENDWHILE
        @POPNULL
        # Prepare the results exit.
-       @PUSH INT_TOKEN
+       @PUSHI TOK
        @PUSHI StartPtr
        @PUSHI CurPtr
        @JMP  NTReturnBlock
@@ -910,6 +913,7 @@ I basic_eval.asm
     @LOADBII CurPtr
     @SWITCH
     @CASE "%\0" @INCI CurPtr @CBREAK
+    @CASE "!\0" @INCI CurPtr @CBREAK
     @CASE "#\0" @INCI CurPtr @CBREAK
     @CASE "$\0" @INCI CurPtr @CBREAK
     @CDEFAULT @CBREAK
@@ -1069,7 +1073,7 @@ I basic_eval.asm
          @POPNULL
          @PUSH 2 @ADDI Length @POPI FutureSize
          @CBREAK
-      @CASE INT_TOKEN
+      @CASE_RANGE INT_TOKEN LONG_TOKEN
          @POPNULL
          @PUSH 2 @ADDI Length @POPI FutureSize
          @CBREAK
