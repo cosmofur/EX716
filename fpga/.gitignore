@@ -63,6 +63,12 @@ __pycache__/
 .venv/
 venv/
 
+# Assembler-generated regression binaries
+/tests/*.bin
+
+# Numbered backup copies
+*.sv.[0-9]*
+
 # ------------------------------------------------------------
 # Operating system generated files
 # ------------------------------------------------------------
