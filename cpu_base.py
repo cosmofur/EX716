@@ -731,30 +731,45 @@ with open(JSONFNAME, "r") as openfile:
 OPTLIST = []
 OPTSYM = []
 OPTDICT = {}
-for i in SymToValMap:
-    # We are going 'old school' 8 bit ascii encoding only.
-    # None of this newfagle 2 or 3 byte character sets. :-)
-    OPTLIST.append(i[0])
-    OPTSYM.append(i[1].encode('ascii', "ignore").decode('utf-8', 'ignore'))
-    OPTDICT[i[1].encode('ascii', "ignore").decode('utf-8', 'ignore')] = [i[0],
-                        i[1].encode('ascii', "ignore").decode('utf-8', 'ignore'), i[2]]
-    OPTDICT[str(i[0])] = [i[0], i[1].encode(
-        'ascii', "ignore").decode('utf-8', 'ignore'), i[2]]
 
-# Experimental 24-bit/Ring 1 instructions. Keep the legacy CPU.json unchanged.
-# PUSHB is shared with the classic emulator; segment-specific opcodes are gated.
-_profile_opcodes = (
-    ([56, "CSO", 1], [57, "DSO", 1], [58, "ESO", 1],
-     [59, "SSO", 1], [60, "SGET", 3], [61, "SSET", 3],
-     [62, "FJMPS", 1]) if CPU_PROFILE == "cpu24" else ()
-) + ([63, "PUSHB", 1],)
-for _op in _profile_opcodes:
-    OPTLIST.append(_op[0])
-    while len(OPTSYM) <= _op[0]:
+# Instructions requiring the CPU24 architecture.
+#
+# PUSHB (63) is intentionally excluded from this set
+# because it is supported by both CPU profiles.
+
+CPU24_ONLY_OPCODES = frozenset(range(56, 63))
+
+for opcode, mnemonic, size in SymToValMap:
+
+    # Preserve compatibility with the classic CPU.
+    if CPU_PROFILE != "cpu24":
+        if opcode in CPU24_ONLY_OPCODES:
+            continue
+
+    mnemonic = mnemonic.encode(
+        'ascii', 'ignore'
+    ).decode('utf-8', 'ignore')
+
+    OPTLIST.append(opcode)
+
+    # OPTSYM is indexed by numeric opcode.
+    #
+    # Extend the list as necessary so that gaps
+    # in opcode assignments do not cause subsequent
+    # mnemonics to be assigned incorrect indices.
+
+    while len(OPTSYM) <= opcode:
         OPTSYM.append("")
-    OPTSYM[_op[0]] = _op[1]
-    OPTDICT[_op[1]] = _op
-    OPTDICT[str(_op[0])] = _op
+
+    OPTSYM[opcode] = mnemonic
+
+    # Both mnemonic and numeric lookups reference
+    # the same instruction definition.
+
+    definition = [opcode, mnemonic, size]
+
+    OPTDICT[mnemonic] = definition
+    OPTDICT[str(opcode)] = definition
 
 try:
     _fd = sys.stdin.fileno()

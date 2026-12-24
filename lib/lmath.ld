@@ -7,7 +7,7 @@ M SIZESINCECOMMENT lmath.ld
 
 ########################
 # Published functions
-G ADD32S G ADD32U G SUB32S G SUB32U                   # Core math functoins Signed Unsigned
+G ADD32S G ADD32U G SUB32 G SUB32S G SUB32U                   # Core math functoins Signed Unsigned
 G ADD32_BASE
 G ADD16U G ADD32 G SUB32
 G MUL32U G MUL32S
@@ -504,6 +504,7 @@ JMP SUB32S
 
 @FUNCTION SUB32S
 :SUB32S
+:SUB32
 @PUSHRETURN
 @Locals
     @Local BorrowFlag

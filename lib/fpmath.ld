@@ -35,6 +35,11 @@ G FP_EXP2
 G FP_EXP
 G FP_LOG
 G FP_LOG10
+G FP_COPYSIGN
+G FP_CEIL
+G FP_FMOD
+
+
 
 
 G MUL24X24U
@@ -47,6 +52,7 @@ G FP2S_FORMAT_SCIENTIFIC
 G FP2S_ROUND_DIGITS
 G FP2S_TRIM_DIGITS
 G DIV24X24U
+G FP_MOD_CODE
 
 
 = FP_INVALID     0x0001
@@ -63,6 +69,9 @@ G DIV24X24U
 = SPECIAL_VALUE 0xfffe
 = FIXED 0x8000
 = SCIENTIFIC 0x9000
+= FP_NOT_INTEGER 0
+= FP_EVEN_INTEGER 1
+= FP_ODD_INTEGER 2
 
 
 
@@ -5085,5 +5094,583 @@ G FP_POW
 @POPRETURN
 @RET
 @ENDFUNCTION
-  
+# ====================================
+# FP_COPYSIGN(float magnitude, float signsource):float
+# ====================================
+@FUNCTION FP_COPYSIGN
+:FP_COPYSIGN
+@PUSHRETURN
+@Locals
+   @Local32 Magnitude
+   @Local32 SignSource
+
+   @POP32I(V) SignSource
+   @POP32I(V) Magnitude
+
+   @IF_FP_SignSetI SignSource
+      @PUSHI Magnitude+2
+      @OR 0x8000
+      @POPI Magnitude+2
+   @ELSE
+      @PUSHI Magnitude+2
+      @AND 0x7fff
+      @POPI Magnitude+2      
+   @ENDIF
+   @PUSH32I(V) Magnitude
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
+# ==========================================================
+# FP_CEIL(Float32 Value):Float32
+#
+# Round toward positive infinity.
+# CEIL(X) = -FLOOR(-X)
+# ==========================================================
+
+@FUNCTION FP_CEIL
+:FP_CEIL
+@PUSHRETURN
+@Locals
+   @Local32 Value
+
+   @POP32I(V) Value
+
+   @Call32(V) FP_NEG Value
+   @CALL FP_FLOOR
+   @CALL FP_NEG
+
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
+# ==========================================================
+# FP_FRAC(Float32 Value):Float32
+#
+# Return signed fractional component.
+# FRAC(X) = X - TRUNC(X)
+# ==========================================================
+G FP_FRAC
+@FUNCTION FP_FRAC
+:FP_FRAC
+@PUSHRETURN
+@Locals
+   @Local32 Value
+   @Local32 Result
+
+   @POP32I(V) Value
+
+   @IF_FP_NaNI Value
+      @M32V2V Value Result
+      @JMP FP_FRAC_EXIT
+   @ENDIF
+
+   @IF_FP_InfI Value
+      @MA2V FP_INVALID FP_Status
+      @M32V2V FP32_CONST_NAN Result
+      @JMP FP_FRAC_EXIT
+   @ENDIF
+
+   @IF_FP_ZeroI Value
+      @M32V2V Value Result
+      @JMP FP_FRAC_EXIT
+   @ENDIF
+
+   @PUSH32I(V) Value
+   @Call32(V) FP_TRUNC Value
+   @CALL FP_SUB
+
+   @PUSH32I(V) Value
+   @CALL FP_COPYSIGN
+   @POP32I(V) Result
+
+:FP_FRAC_EXIT
+   @PUSH32I(V) Result
+
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
+#=================================
+# FP_ISINT(Float32 Value):Int16
+#
+#   0: Not Integer
+#   1: Even Integer
+#   2: Odd Integer
+#=================================
+G FP_ISINT
+@FUNCTION FP_ISINT
+:FP_ISINT
+@PUSHRETURN
+@Locals
+   @Local32 Value
+   @Local32 Mantissa
+   @Local Exponent
+   @Local Sign
+   @Local ShiftCount
+   @Local Result
+
+   @POP32I(V) Value
+
+   @MA2V FP_NOT_INTEGER Result
+
+   @Call32(V) FP32_UNPACK Value
+   @POPI4 Mantissa+2 Mantissa Exponent Sign
+
+   # NaN and Infinity are not integers.
+   @IF_EQ_AV 255 Exponent
+      @JMP FP_ISINT_EXIT
+   @ENDIF
+
+   # Positive and negative zero are even.
+   @IF_EQ_AV 0 Mantissa
+      @IF_EQ_AV 0 Mantissa+2
+         @MA2V FP_EVEN_INTEGER Result
+         @JMP FP_ISINT_EXIT
+      @ENDIF
+   @ENDIF
+
+   # Nonzero magnitude less than 1.
+   @PUSHI Exponent
+   @IF_LT_A 127
+      @POPNULL
+      @JMP FP_ISINT_EXIT
+   @ENDIF
+   @POPNULL
+
+   # All finite values with magnitude >= 2^24
+   # are even integers.
+   @PUSHI Exponent
+   @IF_GE_A 151
+      @POPNULL
+      @MA2V FP_EVEN_INTEGER Result
+      @JMP FP_ISINT_EXIT
+   @ENDIF
+   @POPNULL
+
+   # Number of fractional significand bits.
+   @PUSH 150
+   @SUBI Exponent
+   @POPI ShiftCount
+
+   # Check and remove fractional bits.
+   @WHILE_NEQ_AV 0 ShiftCount
+
+      @PUSHI Mantissa
+      @AND 1
+      @IF_NOTZERO
+         @POPNULL
+         @JMP FP_ISINT_EXIT
+      @ENDIF
+      @POPNULL
+
+      @PUSHI Mantissa+2     # equal to SHR_1
+      @SHR
+      @POPI Mantissa+2
+      @PUSHI Mantissa
+      @RRTC
+      @POPI Mantissa
+
+      @DECI ShiftCount
+   @ENDWHILE
+
+   # All fractional bits were zero.
+   # Remaining low bit determines integer parity.
+   @PUSHI Mantissa
+   @AND 1
+   @IF_NOTZERO
+      @MA2V FP_ODD_INTEGER Result
+   @ELSE
+      @MA2V FP_EVEN_INTEGER Result
+   @ENDIF
+   @POPNULL
+
+:FP_ISINT_EXIT
+   @PUSHI Result
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
+# ==========================================================
+# FP_ROUND(Float32 Value):Float32
+#
+# Round to nearest integer, ties to even.
+# Preserve signed zero, Infinity and NaN.
+# ==========================================================
+G FP_ROUND
+@FUNCTION FP_ROUND
+:FP_ROUND
+@PUSHRETURN
+@Locals
+   @Local32 Value
+   @Local32 Magnitude
+   @Local32 IntegerPart
+   @Local32 Fraction
+   @Local IntegerClass
+
+   @POP32I(V) Value
+
+   @IF_FP_NaNI Value
+      @JMP FP_ROUND_EXIT
+   @ENDIF
+
+   @IF_FP_InfI Value
+      @JMP FP_ROUND_EXIT
+   @ENDIF
+
+   @IF_FP_ZeroI Value
+      @JMP FP_ROUND_EXIT
+   @ENDIF
+
+   # Work with positive magnitude.
+   @Call32(V) FP_ABS Value
+   @POP32I(V) Magnitude
+
+   # Separate integer and fractional components.
+   @Call32(V) FP_TRUNC Magnitude
+   @POP32I(V) IntegerPart
+
+   @Call32(VV) FP_SUB Magnitude IntegerPart
+   @POP32I(V) Fraction
+
+   # Already an integer.
+   @IF_FP_ZeroI Fraction
+      @JMP FP_ROUND_EXIT
+   @ENDIF
+
+   # Compare fractional component with 0.5.
+   @Call32(VV) FP_CMP Fraction FP32_CONST_HALF
+
+   @IF32_GT
+      @JMP FP_ROUND_INCREMENT
+   @ELSE
+      @IF32_EQ
+         # Halfway case: increment only if odd.
+         @Call32(V) FP_ISINT IntegerPart
+         @POPI IntegerClass
+
+         @IF_EQ_AV FP_ODD_INTEGER IntegerClass
+            @JMP FP_ROUND_INCREMENT
+         @ENDIF
+      @ENDIF
+   @ENDIF
+
+   @JMP FP_ROUND_RESTORE_SIGN
+
+:FP_ROUND_INCREMENT
+   @Call32(VV) FP_ADD IntegerPart FP32_CONST_1
+   @POP32I(V) IntegerPart
+
+:FP_ROUND_RESTORE_SIGN
+   @Call32(VV) FP_COPYSIGN IntegerPart Value
+   @POP32I(V) Value
+
+:FP_ROUND_EXIT
+   @PUSH32I(V) Value
+
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
+# =====================================
+# FP_MOD_CODE(Float32 Dividend, Float32 Divisor):
+#    (Float32 Remainder, Int16 QuotP)
+#
+# QuotP:
+#    0 = Even truncated quotient
+#    1 = Odd truncated quotient
+# =====================================
+@FUNCTION FP_MOD_CODE
+:FP_MOD_CODE
+@PUSHRETURN
+@Locals
+   @Local32 Dividend
+   @Local32 Divisor
+   @Local32 Remainder
+   @Local QuotP
+   @Local DividendSign
+   @Local DivisorSign
+   @Local DividendExponent
+   @Local DivisorExponent
+   @Local32 DividendMantissa
+   @Local32 DivisorMantissa
+   @Local ExponentDifference 
+
+   @POP32I(V) Divisor
+   @POP32I(V) Dividend
+
+   @MA2V 0 QuotP
+   @M32V2V FP32_CONST_NAN Remainder
+
+   # Propagate NaN operands.
+   @IF_FP_NaNI Dividend
+      @M32V2V Dividend Remainder
+      @JMP FP_MOD_CODE_EXIT
+   @ENDIF
+
+   @IF_FP_NaNI Divisor
+      @M32V2V Divisor Remainder
+      @JMP FP_MOD_CODE_EXIT
+   @ENDIF
+
+   # Infinite dividend is invalid.
+   @IF_FP_InfI Dividend
+      @MA2V FP_INVALID FP_Status
+      @JMP FP_MOD_CODE_EXIT
+   @ENDIF
+
+   # Zero divisor is invalid.
+   @IF_FP_ZeroI Divisor
+      @MA2V FP_INVALID FP_Status
+      @JMP FP_MOD_CODE_EXIT
+   @ENDIF
+
+   # Finite dividend modulo infinity.
+   @IF_FP_InfI Divisor
+      @M32V2V Dividend Remainder
+      @JMP FP_MOD_CODE_EXIT
+   @ENDIF
+
+   # Preserve signed zero.
+   @IF_FP_ZeroI Dividend
+      @M32V2V Dividend Remainder
+      @JMP FP_MOD_CODE_EXIT
+   @ENDIF
+
+   # =================================
+   # Finite, nonzero operands.
+   # =================================
+   @Call32(V) FP32_UNPACK Divisor
+   @POPI4 DivisorMantissa+2 DivisorMantissa DivisorExponent DivisorSign
+   @Call32(V) FP32_UNPACK Dividend
+   @POPI4 DividendMantissa+2 DividendMantissa DividendExponent DividendSign
+
+   @IF_EQ_AV 0 DividendExponent
+      @PUSHI DividendExponent
+      @SUB 126
+      @POPI DividendExponent
+      @WHEN
+         @Call32(VA) CMP32 DividendMantissa $$$0x800000
+         @IF32_LT @PUSH 1  @ELSE  @PUSH 0 @ENDIF
+      @DO_NOTZERO
+         @POPNULL
+         @Call32(V) SHL32_1 DividendMantissa
+         @POP32I(V) DividendMantissa
+         @DECI DividendExponent
+      @ENDWHEN
+      @POPNULL
+   @ELSE
+      @PUSHI DividendExponent
+      @SUB 127
+      @POPI DividendExponent
+   @ENDIF
+   @IF_EQ_AV 0 DivisorExponent
+      @PUSHI DivisorExponent
+      @SUB 126
+      @POPI DivisorExponent
+      @WHEN
+         @Call32(VA) CMP32 DivisorMantissa $$$0x800000
+         @IF32_LT @PUSH 1  @ELSE  @PUSH 0 @ENDIF
+      @DO_NOTZERO
+         @Call32(V) SHL32_1 DivisorMantissa
+         @POP32I(V) DivisorMantissa
+         @DECI DivisorExponent
+      @ENDWHEN
+      @POPNULL
+   @ELSE
+      @PUSHI DivisorExponent
+      @SUB 127
+      @POPI DivisorExponent
+   @ENDIF
+   #
+   @PUSHI DividendExponent
+   @PUSHI DivisorExponent
+   @IF_LT_S
+      @POPNULL @POPNULL
+      @M32V2V Dividend Remainder
+      @MA2V 0 QuotP
+      @JMP FP_MOD_CODE_EXIT
+   @ENDIF
+   @IF_EQ_S
+      @Call32(VV) CMP32 DividendMantissa DivisorMantissa
+      @IF32_LT
+         @POPNULL @POPNULL
+         @M32V2V Dividend Remainder
+         @MA2V 0 QuotP
+         @JMP FP_MOD_CODE_EXIT
+      @ENDIF
+   @ENDIF
+   @SUBS           # DividentExponent DivisorExponent are already on stack
+   @POPI ExponentDifference
+   @WHILE_NEQ_AV 0 ExponentDifference
+      @Call32(VV) CMP32 DividendMantissa DivisorMantissa
+      @IF32_GE
+         @Call32(VV) SUB32 DividendMantissa DivisorMantissa
+         @POP32I(V) DividendMantissa
+      @ENDIF
+      @Call32(V) SHL32_1 DividendMantissa
+      @POP32I(V) DividendMantissa
+      @DECI ExponentDifference
+   @ENDWHILE
+   #
+   @Call32(VV) CMP32 DividendMantissa DivisorMantissa
+   @IF32_GE
+       @Call32(VV) SUB32 DividendMantissa DivisorMantissa
+       @POP32I(V) DividendMantissa
+       @MA2V 1 QuotP
+   @ELSE
+       @MA2V 0 QuotP
+   @ENDIF
+
+   @PUSHI DividendMantissa
+   @ORI DividendMantissa+2
+   @IF_ZERO
+      @POPNULL
+      @IF_NEQ_AV 0 DividendSign
+         @M32V2V FP32_CONST_NEGZERO Remainder
+      @ELSE
+         @M32V2V FP32_CONST_0 Remainder
+      @ENDIF
+      @JMP FP_MOD_CODE_EXIT
+   @ENDIF
+   @POPNULL
+
+   # Extend significand to include GRS bits.
+   # Modular reduction is exact, so all three bits are zero.
+
+   @Call32(V) SHL32_1 DividendMantissa
+   @CALL SHL32_1
+   @CALL SHL32_1
+   @POP32I(V) DividendMantissa
+
+   @PUSHI DividendSign
+   @PUSHI DivisorExponent
+   @PUSH32I(V) DividendMantissa
+   @CALL FP32_NORMALIZE
+   @CALL FP32_PACK
+   @POP32I(V) Remainder
+
+:FP_MOD_CODE_EXIT
+   @PUSH32I(V) Remainder
+   @PUSHI QuotP
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
+# =====================================
+# FP_FMOD(Float32 Dividend, Float32 Divisor):
+#    Float32 Remainder
+#
+# Remainder = Dividend - Trunc(Dividend/Divisor)*Divisor
+# =====================================
+
+@FUNCTION FP_FMOD
+:FP_FMOD
+@PUSHRETURN
+@Locals
+   @Local32 Dividend
+   @Local32 Divisor
+
+   @POP32I(V) Divisor
+   @POP32I(V) Dividend
+
+   @Call32(VV) FP_MOD_CODE Dividend Divisor
+   @POPNULL
+
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
+
+# =====================================
+# FP_REMAINDER(Float32 Dividend, Float32 Divisor):
+#    Float32 Remainder
+#
+# Remainder = Dividend - RoundEven(Dividend/Divisor)*Divisor
+#
+# ABS(Remainder) <= ABS(Divisor)/2
+# =====================================
+
+@FUNCTION FP_REMAINDER
+:FP_REMAINDER
+@PUSHRETURN
+@Locals
+   @Local32 Dividend
+   @Local32 Divisor
+   @Local32 Remainder
+   @Local32 RemainderMagnitude
+   @Local32 DivisorMagnitude
+   @Local32 Complement
+   @Local QuotP
+
+   @POP32I(V) Divisor
+   @POP32I(V) Dividend
+
+   @Call32(VV) FP_MOD_CODE Dividend Divisor
+   @POPI QuotP
+   @POP32I(V) Remainder
+
+   # Preserve NaN results.
+   @IF_FP_NaNI Remainder
+      @JMP FP_REMAINDER_EXIT
+   @ENDIF
+
+   # Preserve exact signed zero.
+   @IF_FP_ZeroI Remainder
+      @JMP FP_REMAINDER_EXIT
+   @ENDIF
+
+   # Finite dividend modulo infinity.
+   @IF_FP_InfI Divisor
+      @JMP FP_REMAINDER_EXIT
+   @ENDIF
+
+   # Work with positive magnitudes.
+   @Call32(V) FP_ABS Remainder
+   @POP32I(V) RemainderMagnitude
+
+   @Call32(V) FP_ABS Divisor
+   @POP32I(V) DivisorMagnitude
+
+   # Complement = ABS(Divisor) - ABS(Remainder)
+   @Call32(VV) FP_SUB DivisorMagnitude RemainderMagnitude
+   @POP32I(V) Complement
+
+   # Compare remainder against its complement.
+   @Call32(VV) FP_CMP RemainderMagnitude Complement
+
+   @IF32_LT
+      @JMP FP_REMAINDER_EXIT
+   @ENDIF
+
+   @IF32_EQ
+      # Exact midpoint: retain even quotient.
+      @IF_EQ_AV 0 QuotP
+         @JMP FP_REMAINDER_EXIT
+      @ENDIF
+   @ENDIF
+
+   # Correction required.
+   # Corrected remainder has opposite dividend sign.
+
+   @IF_FP_SignSetI Dividend
+      @M32V2V Complement Remainder
+   @ELSE
+      @Call32(V) FP_NEG Complement
+      @POP32I(V) Remainder
+   @ENDIF
+
+:FP_REMAINDER_EXIT
+   @PUSH32I(V) Remainder
+
+@EndLocals
+@POPRETURN
+@RET
+@ENDFUNCTION
 ENDBLOCK

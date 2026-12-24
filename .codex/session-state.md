@@ -2522,3 +2522,77 @@ libraries, runtime libraries, and DiskOS. The requested refresh is complete.
   bridge staying open until vacated, an autonomous robot moving with the
   player turn counter unchanged, and terminal restoration. Updated the
   project README. Temporary harnesses are under `/tmp/ex716-relay-*`.
+
+## FP math-function test reporting (2026-12-18)
+
+- Updated `tests/fptest-mathfuncs.asm` so each of the 342 existing vectors
+  carries a stable case ID that appears verbatim in the output. The harness
+  now applies both LOG2 and EXP2 row tolerances and reports the full unsigned
+  32-bit ULP distance, including on failures. Exact cases preserve bitwise
+  comparison and incompatible values display N/A. Reserved a test-local
+  software stack for nested FP2S calls.
+- CPU24 fast mode passed all 342 vectors. A temporary fixture verified nine
+  edge cases covering the tolerance boundary, wide distances, word borrow,
+  negative values, signed zero, special values, and the SGN integer check.
+
+## FP classification macro refactor plan (2026-12-18)
+
+- Reviewed the current `lib/fpmath.ld` worktree. Planning only. Use the
+  memory-based `IF_FP_*I` macros on packed operands. Replace classification
+  in FP2S, S2FP_CODE, FP_SCALE2, FP_SQRT, FP_SGN and FP_SET_RESULT_FLAGS,
+  then FP_ADD, FPTOINT_CORE, FP_FLOOR and the two-zero branch in FP_CMP.
+- FP_MUL and FP_DIV test unpacked significands, which are zero for both
+  signed zero and infinity. A packed zero-only test would change behavior.
+  Preserve these paths, exponent arithmetic, NaN payloads and statuses.
+  Preserve Flags32 where the FP2S CMP32U currently writes it if callers
+  depend on that side effect. Check stack balance for each rewritten exit.
+- CPU24 fast-mode baseline on the current worktree: mathfuncs 371/371,
+  fpprint 171/171, convert 58/58 and arithmetic CMP and DIV summaries clean.
+  S2FP has ten existing value failures out of 94, with zero status failures.
+  Logs: `/tmp/ex716-fp-plan-*.log`. `git diff --check -- fpmath.ld` reports
+  three pre-existing trailing-whitespace lines at the end of the file.
+  Next step, when requested, is to implement the plan and compare to baseline.
+
+## FP classification stage 1 (2026-12-18)
+
+- Replaced handwritten NaN/infinity classification in FP_ADD, FP2S,
+  S2FP_CODE, FPTOINT_CORE, FP_SCALE2 and FP_SQRT in `lib/fpmath.ld`.
+  FP2S preserves the comparison's Flags32 values and its two error codes.
+  FP_SQRT preserves NaN payloads and converts negative infinity to canonical
+  NaN. The existing zero and sign checks are deferred to stage 2.
+- `CPUPATH=lib python3 cpu24.py -q -f tests/fptest-mathfuncs.asm`
+  exited normally with 371/371 passing. Per-case output matches the prior
+  baseline. Only the symbol-resolution counts changed in the log at
+  `/tmp/ex716-fp-stage1-mathfuncs.log`. The three pre-existing trailing
+  whitespace lines remain. Next stage is the zero and sign checks.
+
+## FP classification stage 2 (2026-12-18)
+
+- Applied the existing FP zero/sign macros in `lib/fpmath.ld` to FP32_UNPACK,
+  FP_ADD, FP_SET_RESULT_FLAGS, FP_CMP, FP2S, S2FP_CODE, FP_SGN, FP_FLOOR,
+  FP_SCALE2 and FP_SQRT. Preserved signed-zero behavior and FP2S's Flags32
+  on zero exits. FP_MUL and FP_DIV still test unpacked significands, so their
+  handling of infinity through those checks is preserved.
+- Ran only `CPUPATH=lib python3 cpu24.py -q -f tests/fptest-mathfuncs.asm`.
+  CPU24 exited normally with 371/371 passing and per-case output identical
+  to stage 1. Log: `/tmp/ex716-fp-stage2-mathfuncs.log`. Diff check reports
+  the same three pre-existing trailing-whitespace lines. Both stages complete.
+
+## Relay Station generated campaign
+
+- Replaced the three fixed terrain maps with seed-driven yard, pump yard,
+  and floodgate builders. A new run seeds from the clock. Restart and
+  level selection rebuild the same layout for that campaign.
+- Project changes are relay-station.asm, relay_map.ld, relay_features.ld,
+  relay_levels.ld, and README.md. The map library builds terrain. The
+  feature library supports an ordered console pair, a variable timed
+  crossing, and an independent repeating robot timer. Recipes install
+  the features and place objectives and robots. Launch from the repo root
+  with CPUPATH=lib:projects/relay-station.
+- Verified complete seeded campaigns and feature tests in both EX716
+  engines. A temporary gameplay model found routes for 384 generated
+  boards across 128 seeds. Feature checks covered coexistence, wrong
+  console order, expiry, player and robot occupancy, and timed pursuit
+  without a gate. No known blocker. Additional maps can be added as
+  builders in relay_levels.ld. Temporary test scripts are /tmp/relay-check-*.py
+  and /tmp/relay-play-seed.py.

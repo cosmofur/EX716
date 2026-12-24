@@ -7,7 +7,7 @@ An idle robot `r` stays where it is.
 From the EX716 repository root, run
 
 ```sh
-CPUPATH=lib python3 cpu.py -q projects/relay-station/relay-station.asm
+CPUPATH=lib:projects/relay-station python3 cpu.py -q projects/relay-station/relay-station.asm
 ```
 
 Add `-f` before the source path to use the native emulator. Use an
@@ -43,6 +43,11 @@ without getting caught.
 
 ## Levels
 
+Each run uses a seed to generate layouts for the three levels. Cover and
+objective locations vary, along with the pond, divider, and river crossing.
+Restarting or reselecting a level within the same run restores its original
+layout and resets the robots, puzzles, and timers.
+
 1. **Relay Station.** Cross the yard using trees and boulders as cover. You
    can reach the relay without spending a charge.
 2. **Pump Yard.** Visit console `1`, then console `2`, to unlock the door
@@ -53,3 +58,19 @@ without getting caught.
    The crossing closes at expiry once the bridge and gate tiles are empty.
    Step back onto the switch to start a fresh countdown. Robots also get
    a pursuit step every four seconds on this level, even if you stand still.
+
+## Building a level
+
+The campaign table in `relay_levels.ld` gives each level a builder, a
+briefing, and a title. A builder starts with a walled floor, uses the
+terrain routines in `relay_map.ld`, and sets `PlayerTile`, `PickupTile`,
+`ExitTile`, and the three `Robots` slots. The pickup and relay are stamped
+after the builder returns. Tile numbers are `row * 32 + column`.
+
+`relay_features.ld` provides `AddConsoleDoor(first, second, door)` and
+`AddTimedCrossing(switch, gate, bridgeStart, width, seconds)`. The bridge
+extends east from `bridgeStart` for `width` tiles. A builder can install
+one of each feature on distinct tiles and set `RobotPeriod` independently
+to enable real-time robot moves. Each builder is responsible for keeping
+the perimeter solid and leaving routes between the player, feature
+triggers, and relay.

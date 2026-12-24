@@ -1,129 +1,32 @@
 # Relay Station. Run from the repo root with:
-# CPUPATH=lib python3 cpu.py -q projects/relay-station/relay-station.asm
+# CPUPATH=lib:projects/relay-station python3 cpu.py -q projects/relay-station/relay-station.asm
 I common.mc
 L softstack.ld
 L screen.ld
 L heapmgr.ld
 L event.ld
+L random.ld
 
-# A position is (row * 32) + column. The outer wall bounds all steps and rays.
-=MapWidth 32
-=MapHeight 13
-=MapCells 416
-=ColumnMask 31
-=RowMask 0xffe0
-=FrameSize MapCells+MapHeight+MapHeight+1
-=LineSize 256
-=PromptRow MapHeight+6
-=LevelCount 3
-=LevelMapOff 0
-=LevelPlayerOff 2
-=LevelPickupOff 4
-=LevelExitOff 6
-=LevelRobotsOff 8
-=LevelDoorOff 14
-=LevelMessageOff 16
-=LevelTitleOff 18
-=LevelDurationOff 20
-=BridgeStart 205
-=BridgeEnd 209
-=GateSeconds 10
-=RobotSeconds 4
-=GateEvent 1
-=RobotEvent 2
-=Walkable 1
-=Transparent 2
 =StartingCharges 2
 =WalkClearSides 1
 =PulseClearSides 2
 
-=FloorGlyph 46
-=PickupGlyph 33
-=ExitGlyph 62
 =PlayerGlyph 64
 =IdleGlyph 114
 =AlertGlyph 82
-=WaterGlyph 44
-=WallGlyph 35
-=BoulderGlyph 79
-=TreeGlyph 84
-=DoorGlyph 43
-=OpenDoorGlyph 47
-=BridgeGlyph 61
-=SwitchGlyph 94
-=FirstConsoleGlyph 49
-=SecondConsoleGlyph 50
-
 =GrassColor 150
 =WaterColor 25
 
-M CompareValue @PUSHI %1 @CMP %2 @POPNULL
+I relay_map.ld
+I relay_features.ld
+I relay_levels.ld
 
-:TerrainOne
-   "################################"
-   "#......OOO........TTT..........#"
-   "#......OOOO......TTT.........>.#"
-   "#..TT...OO.......TT....OOOO....#"
-   "#..TTT......OOOO.......OOO.....#"
-   "#...........OOO.OO.....O.......#"
-   "#.....TTTT......OOO......TTT...#"
-   "#...!..TT........OO......TT....#"
-   "#...........OOOO...............#"
-   "#..OOO......OO........TTTT.....#"
-   "#...OO................TTT......#"
-   "#........TT..............OO....#"
-   "################################"
+=FrameSize MapCells+MapHeight+MapHeight+1
+=LineSize 256
+=PromptRow MapHeight+6
 
-:TerrainTwo
-   "################################"
-   "#.....................#........#"
-   "#................2....#........#"
-   "#...TT...,,,,,...OOO..#.OOO....#"
-   "#...TT..,,,,,,,...OO..#.OO.....#"
-   "#.......,,,,,,,.......#........#"
-   "#.......,,,,,,,.......+......>.#"
-   "#.......,,,,,,,.TTT...#........#"
-   "#..!....,,,,,,,.......#...TT...#"
-   "#...OO...,,,,,........#...TTT..#"
-   "#.......1.............#........#"
-   "#.....................#........#"
-   "################################"
-
-:TerrainThree
-   "################################"
-   "#............,,,,#.............#"
-   "#...TTT.OO...,,,,#.............#"
-   "#...TT.OO....,,,,#.....OOO.....#"
-   "#............,,,,#....OOO......#"
-   "#............,,,,#.......TTT...#"
-   "#...!.....^..,,,,+...........>.#"
-   "#............,,,,#.............#"
-   "#..TT........,,,,#.............#"
-   "#.......TOO..,,,,#..TTT..OOO...#"
-   "#........OO..,,,,#.............#"
-   "#............,,,,#.............#"
-   "################################"
-
-# Map, player, pickup, exit, three robots, door, briefing, title, gate seconds.
-:Levels LevelOne LevelTwo LevelThree
-:LevelOne   TerrainOne    66 228  93  80 155 339   0 FindRelay  RelayTitle 0
-:LevelTwo   TerrainTwo    66 259 221 305 125 344 214 FindPanels PondTitle  0
-:LevelThree TerrainThree 194 196 221 362  89 349 209 FindSwitch DamTitle  GateSeconds
-
-:Terrain . Terrain+MapCells
-:Robots . Robots+6                 # 0 marks a disabled robot
-:RobotsEnd
 :Frame . Frame+FrameSize
 :CommandLine . CommandLine+LineSize
-
-# event.ld table header (used, capacity, heap), then two timer records.
-# Record layout is start low/high, event ID, type, duration, and repeat.
-:LevelEvents 2 2 0
-:RobotTimerStart 0 0 RobotEvent TimerEvent RobotSeconds 1
-:GateTimerStart 0 0 GateEvent
-:GateTimerType 0
-:GateTimerDuration 0
-   0
 
 # Each entry is glyph, foreground, background. Styles is indexed by glyph.
 :Palette
@@ -147,17 +50,8 @@ M CompareValue @PUSHI %1 @CMP %2 @POPNULL
 :Styles . Styles+256
 
 :LevelNumber 1
-:LevelInfo 0
 :LevelTitle 0
-:PickupTile 0
-:ExitTile 0
-:DoorTile 0
-:GateDuration 0
-:GateRemaining 0
-:GateClosing 0
-:LastSecond 0
-:PuzzleProgress 0
-:PlayerTile 0
+:CampaignSeed 0
 :HasWeapon 0
 :Charges 0
 :Turn 0
@@ -172,21 +66,9 @@ M CompareValue @PUSHI %1 @CMP %2 @POPNULL
 :EditCursor CommandLine
 :EditingLine 0
 
-:RelayTitle "Relay Station\0"
-:PondTitle "Pump Yard\0"
-:DamTitle "Floodgate\0"
-:FindPanels "Step on consoles 1 then 2 to unlock the door.\0"
-:FindSwitch "Step on ^ to deploy the bridge. Robots also move every 4 seconds.\0"
-:FirstConsoleMessage "Console 1 ready. Find console 2.\0"
-:WrongConsoleMessage "Console 2 needs console 1 first.\0"
-:DoorOpenMessage "Both consoles are ready. The door unlocked.\0"
-:GateOpenMessage "Bridge deployed and gate open. Cross before the timer expires.\0"
-:GateExpiredMessage "Time expired. The bridge retracted and the gate closed.\0"
-:GateOccupiedMessage "Time expired. Crossing closes when everyone steps off.\0"
 :BadLevelMessage "Choose L1, L2, or L3.\0"
 :CampaignMessage "All levels cleared. R replays, L selects, K quits.\0"
 
-:FindRelay "Reach the relay at >. A pulse tool (!) lies in the yard.\0"
 :ClearMessage "\0"
 :BlockedMessage "The way is blocked.\0"
 :PickupMessage "You picked up a pulse tool with two charges.\0"
@@ -201,7 +83,7 @@ M CompareValue @PUSHI %1 @CMP %2 @POPNULL
 :Main .Entry Main
    @CALL WinClear
    @CALL InitStyles
-   @MA2V LevelEvents ActiveEventTable
+   @GETTIME @XORS @POPI CampaignSeed
    @TTYRAW
 :Restart
    @CALL ResetLevel
@@ -418,190 +300,19 @@ M CompareValue @PUSHI %1 @CMP %2 @POPNULL
    @TTYRAWOFF
    @END
 
-# ResetLevel()
+# Regenerate the same level from the campaign seed on every retry.
 :ResetLevel
    @PUSHRETURN
-   @Locals
-   @Local MapSource
-   @Local MapTarget
-   @Local StartSlot
-   @Local LiveSlot
-   @PUSHI LevelNumber @SUB 1 @SHL @ADD Levels @PUSHS @POPI LevelInfo
-   @GET_FROM LevelInfo LevelPlayerOff @POPI PlayerTile
-   @GET_FROM LevelInfo LevelPickupOff @POPI PickupTile
-   @GET_FROM LevelInfo LevelExitOff @POPI ExitTile
-   @GET_FROM LevelInfo LevelDoorOff @POPI DoorTile
-   @GET_FROM LevelInfo LevelMessageOff @POPI Message
-   @GET_FROM LevelInfo LevelTitleOff @POPI LevelTitle
-   @GET_FROM LevelInfo LevelDurationOff @POPI GateDuration
    @MA2V 0 HasWeapon
    @MA2V 0 Charges
    @MA2V 0 Turn
    @MA2V 0 Finished
    @MA2V 0 Aiming
-   @MA2V 0 GateRemaining
-   @MA2V 0 GateClosing
-   @MA2V 0 PuzzleProgress
-   @MA2V 0 GateTimerType
-   @MV2V GateDuration GateTimerDuration
-
-   @GET_FROM LevelInfo LevelMapOff @POPI MapSource
-   @MA2V Terrain MapTarget
-:ResetMap
-   @PUSHII MapSource @POPII MapTarget
-   @INC2I MapSource
-   @INC2I MapTarget
-   @CompareValue MapTarget Terrain+MapCells @JMPNZ ResetMap
-
-   @PUSHI LevelInfo @ADD LevelRobotsOff @POPI StartSlot
-   @MA2V Robots LiveSlot
-:ResetRobot
-   @PUSHII StartSlot @POPII LiveSlot
-   @INC2I StartSlot
-   @INC2I LiveSlot
-   @CompareValue LiveSlot RobotsEnd @JMPNZ ResetRobot
-   @CompareValue GateDuration 0 @JMPZ ResetDone
-   @GETTIME @POPNULL @POPI LastSecond
-   @MV2V LastSecond RobotTimerStart
-:ResetDone
-   @EndLocals
-   @POPRETURN
-   @RET
-
-# EnterTerrain() handles consoles and switches after a successful player move.
-:EnterTerrain
-   @PUSHI PlayerTile @ADD Terrain @PUSHS @AND 0xff
-   @CMP FirstConsoleGlyph @JMPZ EnterFirstConsole
-   @CMP SecondConsoleGlyph @JMPZ EnterSecondConsole
-   @CMP SwitchGlyph @JMPZ EnterSwitch
-   @POPNULL @RET
-:EnterFirstConsole
-   @POPNULL
-   @CompareValue PuzzleProgress 0 @JMPNZ EnterTerrainDone
-   @MA2V 1 PuzzleProgress
-   @MA2V FirstConsoleMessage Message
-   @RET
-:EnterSecondConsole
-   @POPNULL
-   @CompareValue PuzzleProgress 2 @JMPZ EnterTerrainDone
-   @CompareValue PuzzleProgress 1 @JMPZ UnlockDoor
-   @MA2V WrongConsoleMessage Message
-   @RET
-:UnlockDoor
-   @MA2V 2 PuzzleProgress
-   @PUSHI DoorTile @PUSH OpenDoorGlyph @CALL SetTerrain
-   @MA2V DoorOpenMessage Message
-:EnterTerrainDone
-   @RET
-:EnterSwitch
-   @POPNULL
-   @PUSHI DoorTile @PUSH OpenDoorGlyph @CALL SetTerrain
-   @PUSH BridgeGlyph @CALL SetBridge
-   @MA2V 0 GateClosing
-   @MV2V GateDuration GateRemaining
-   @GETTIME @POPNULL @POPI GateTimerStart
-   @MA2V TimerEvent GateTimerType
-   @MA2V GateOpenMessage Message
-   @RET
-
-# PollLevelClock() -> 1 if the board or visible countdown needs a redraw.
-# Timer events never consume keyboard input or increment the player's turns.
-:PollLevelClock
-   @CompareValue GateDuration 0 @JMPZ ClockUnchanged
-   @CompareValue Finished 0 @JMPNZ ClockUnchanged
-   @GETTIME @POPNULL @CMPI LastSecond @POPI LastSecond
-   @JMPZ ClockUnchanged
-   @PUSHRETURN
-   @Locals
-   @Local ClockDirty
-   @MA2V 0 ClockDirty
-:NextClockEvent
-   @CALL KeySearchTimer @CMP GateEvent @JMPZ GateTimerFired
-   @CMP RobotEvent @JMPZ RobotTimerFired
-   @POPNULL
-   @CompareValue GateRemaining 0 @JMPZ ClockDone
-   @PUSHI LastSecond @SUBI GateTimerStart @PUSHI GateDuration @SWP @SUBS
-   @CMP 0 @IF_NEG
-      @POPNULL @PUSH 0
-   @ENDIF
-   @CMPI GateRemaining @POPI GateRemaining
-   @JMPZ ClockDone
-   @MA2V 1 ClockDirty
-   @JMP ClockDone
-:GateTimerFired
-   @POPNULL
-   @MA2V 0 GateRemaining
-   @MA2V 1 GateClosing
-   @MA2V GateOccupiedMessage Message
-   @CALL FinishGateClose
-   @MA2V 1 ClockDirty
-   @JMP NextClockEvent
-:RobotTimerFired
-   @POPNULL
-   @MA2V 1 ClockDirty
-   @CALL StepRobots @CMP 0 @POPNULL
-   @JMPNZ TimerCaught
-   @CALL FinishGateClose
-   @JMP NextClockEvent
-:TimerCaught
-   @MA2V 1 Finished
-   @MA2V LostMessage Message
-:ClockDone
-   @PUSHI ClockDirty
-   @EndLocals
-   @POPRETURN
-   @RET
-:ClockUnchanged
-   @PUSH 0
-   @SWP @RET
-
-# Keep the crossing in place if a player or robot is standing on it at expiry.
-# Check again after each turn and each autonomous robot step.
-:FinishGateClose
-   @CompareValue GateClosing 0 @JMPZ GateCloseDone
-   @PUSHRETURN
-   @Locals
-   @Local CrossingTile
-   @MA2V BridgeStart CrossingTile
-:CheckCrossing
-   @PUSHI CrossingTile @CMPI PlayerTile @POPNULL @JMPZ CrossingBusy
-   @PUSHI CrossingTile @CALL RobotAt @CMP 0 @POPNULL @JMPNZ CrossingBusy
-   @PUSHI CrossingTile @CMPI DoorTile @POPNULL @JMPZ CloseCrossing
-   @INCI CrossingTile
-   @JMP CheckCrossing
-:CloseCrossing
-   @PUSHI DoorTile @PUSH DoorGlyph @CALL SetTerrain
-   @PUSH WaterGlyph @CALL SetBridge
-   @MA2V 0 GateClosing
-   @MA2V GateExpiredMessage Message
-:CrossingBusy
-   @EndLocals
-   @POPRETURN
-:GateCloseDone
-   @RET
-
-:SetBridge                          # (glyph)
-   @PUSHRETURN
-   @Locals
-   @Local BridgeFill
-   @Local BridgeTile
-   @POPI BridgeFill
-   @MA2V BridgeStart BridgeTile
-:NextBridgeTile
-   @PUSHI BridgeTile @PUSHI BridgeFill @CALL SetTerrain
-   @INCI BridgeTile
-   @CompareValue BridgeTile BridgeEnd @JMPNZ NextBridgeTile
-   @EndLocals
-   @POPRETURN
-   @RET
-
-:SetTerrain                         # (tile, glyph)
-   @PUSHRETURN
-   @Locals
-   @Local TerrainPointer
-   @SWP @ADD Terrain @POPI TerrainPointer
-   @STOREBII TerrainPointer
-   @EndLocals
+   @CALL ResetMapFeatures
+   @PUSHI CampaignSeed @ADDI LevelNumber @CALL rndsetseed
+   @CALL MapBegin
+   @CALL BuildLevel
+   @CALL StartLevelClock
    @POPRETURN
    @RET
 
@@ -633,27 +344,6 @@ M CompareValue @PUSHI %1 @CMP %2 @POPNULL
    @POPNULL @PUSH 31 @SWP @RET
 :DecodeSoutheast
    @POPNULL @PUSH 33 @SWP @RET
-
-# TileAllows(tile, property) -> 1 if the tile allows movement or a ray.
-:TileAllows
-   @PUSHRETURN
-   @SWP @ADD Terrain @PUSHS @AND 0xff
-   @CMP WallGlyph @JMPZ OpaqueTile
-   @CMP BoulderGlyph @JMPZ OpaqueTile
-   @CMP TreeGlyph @JMPZ OpaqueTile
-   @CMP DoorGlyph @JMPZ OpaqueTile
-   @CMP WaterGlyph @JMPZ WaterTile
-   @POPNULL @POPNULL @PUSH 1 @JMP TileAllowed
-:WaterTile
-   @POPNULL @CMP Transparent @POPNULL @JMPZ ClearWater
-   @PUSH 0 @JMP TileAllowed
-:ClearWater
-   @PUSH 1 @JMP TileAllowed
-:OpaqueTile
-   @POPNULL @POPNULL @PUSH 0
-:TileAllowed
-   @POPRETURN
-   @RET
 
 # OpenStep(tile, direction, clearSides, property) -> destination or 0.
 # A diagonal also checks the specified number of adjoining tiles.

@@ -3,58 +3,109 @@
  *
  * EX716-24 internal segment-zero memory.
  *
- * Capacity:       64 KiB
- * Address width:  16 bits
- * Address unit:   Byte
- * Transfer width: 16 bits (word)
- * Byte order:     Little-endian
+ * Capacity:
+ *     65536 bytes
  *
- * All reads and writes transfer two consecutive bytes.
- * Word operations may begin at any byte address.
+ * Organization:
+ *     Two independent 32768-byte memory banks.
  *
- * Addresses wrap within the segment. A word access
- * at FFFF accesses bytes FFFF and 0000.
- *
- * Two independent 32K x 8-bit memory banks allow
- * aligned and unaligned word operations to complete
- * in a single memory clock cycle.
+ * Supports:
+ *     Aligned 16-bit reads and writes
+ *     Unaligned 16-bit reads and writes
+ *     Little-endian word organization
+ *     Address wrapping within the 64 KiB segment
+ *     Optional initialization from hexadecimal files
  */
 
-module bram64k (
-    input  logic        clk,   // System clock
-    input  logic        en,    // Memory operation enable
-    input  logic        we,    // Write enable: 0=read, 1=write
-    input  logic [15:0] addr,  // Byte address within segment
-    input  logic [15:0] din,   // Incoming 16-bit data
-    output logic [15:0] dout   // Outgoing 16-bit data
+module bram64k #(
+
+    /*
+     * MODULE PARAMETERS
+     *
+     * The #(...) notation declares parameters
+     * that can be supplied when this module
+     * is instantiated.
+     *
+     * Unlike input signals, parameters are
+     * constants established during elaboration.
+     *
+     * They cannot change while the hardware
+     * is operating.
+     *
+     * These parameters specify filenames,
+     * not hardware registers or input signals.
+     *
+     * An empty string disables initialization
+     * for the corresponding memory bank.
+     */
+
+    parameter INIT_EVEN = "",
+    parameter INIT_ODD  = ""
+
+) (
+
+    input logic clk,
+    input logic en,
+    input logic we,
+
+    input logic [15:0] addr,
+    input logic [15:0] din,
+
+    output logic [15:0] dout
+
 );
 
     /*
      * MEMORY BANKS
      *
-     * [7:0] defines the eight bits of each byte,
-     * numbered from most to least significant.
+     * Each bank contains 32768 entries,
+     * with eight bits per entry.
      *
-     * [0:32767] defines the array element indices.
-     *
-     * mem_even[n] stores logical byte address 2*n.
-     * mem_odd[n]  stores logical byte address 2*n+1.
-     *
-     * Yosys infers dedicated FPGA block RAM from
-     * the clocked memory operations below.
+     * Even byte addresses reside in mem_even.
+     * Odd byte addresses reside in mem_odd.
      */
 
     logic [7:0] mem_even [0:32767];
     logic [7:0] mem_odd  [0:32767];
 
     /*
-     * INTERNAL SIGNALS
+     * OPTIONAL MEMORY INITIALIZATION
      *
-     * Each bank has its own 15-bit address,
-     * 8-bit data input and 8-bit data output.
+     * An initial block executes once at
+     * the beginning of simulation.
      *
-     * Both banks share the external clock,
-     * memory enable and write enable signals.
+     * For FPGA memory initialization,
+     * supported synthesis tools interpret
+     * this block as specifying the initial
+     * contents of the physical memory.
+     *
+     * No CPU instructions are executed.
+     * No memory write cycles are generated.
+     *
+     * $readmemh is a SystemVerilog system
+     * task that reads hexadecimal values
+     * from a text file into a memory array.
+     *
+     * The first value is loaded into array
+     * element zero, the next into element
+     * one, and so forth.
+     *
+     * The filenames are resolved by the
+     * simulation or synthesis environment.
+     */
+
+    initial begin
+
+        if (INIT_EVEN != "")
+            $readmemh(INIT_EVEN, mem_even);
+
+        if (INIT_ODD != "")
+            $readmemh(INIT_ODD, mem_odd);
+
+    end
+
+    /*
+     * INTERNAL ADDRESS AND DATA SIGNALS
      */
 
     logic [14:0] addr_even;
@@ -66,142 +117,111 @@ module bram64k (
     logic [7:0] din_even;
     logic [7:0] din_odd;
 
-    // Registered least significant address bit.
-    // The suffix _q denotes the stored output
-    // of a flip-flop, conventionally called Q.
+    /*
+     * Registered address parity.
+     *
+     * Remembers whether the address used
+     * for the synchronous memory read
+     * was even or odd.
+     */
 
     logic addr_lsb_q;
 
     /*
      * BANK ADDRESS CALCULATION
      *
-     * assign defines a continuous relationship
-     * between signals. No clock edge is required.
+     * For an even address:
      *
-     * addr[15:1] selects the upper 15 address bits,
-     * equivalent to an unsigned right shift by one.
+     *     Both banks use addr / 2.
      *
-     * Sized constant notation: width'base value
-     *   14'b0 = fourteen binary zero bits.
+     * For an odd address:
      *
-     * Curly braces concatenate bit vectors.
-     * {14'b0, addr[0]} constructs a 15-bit value
-     * containing either zero or one.
+     *     Odd bank uses addr / 2.
+     *     Even bank uses addr / 2 + 1.
      *
-     * Equivalent C expressions:
-     *
-     * addr_odd  = addr >> 1;
-     * addr_even = ((addr >> 1) + (addr & 1)) & 0x7FFF;
-     *
-     * When the starting address is odd, the even
-     * bank must access the next index.
-     *
-     * Overflow of the 15-bit result is discarded,
-     * implementing segment-local wrapping.
+     * The 15-bit result automatically
+     * wraps at the end of each bank.
      */
 
-    assign addr_odd  = addr[15:1];
-    assign addr_even = addr[15:1] + {14'b0, addr[0]};
+    assign addr_odd = addr[15:1];
+
+    assign addr_even =
+        addr[15:1] + {14'b0, addr[0]};
 
     /*
      * WRITE DATA ROUTING
      *
-     * Conditional operator:
-     *   condition ? true_value : false_value
+     * The low byte of the word always
+     * belongs at the requested address.
      *
-     * If the starting address is odd, the low byte
-     * goes to the odd bank and the high byte goes
-     * to the even bank.
-     *
-     * If the address is even, the opposite applies.
-     *
-     * These assignments synthesize into multiplexers.
-     * Both banks always receive data, but only store
-     * it when en and we are asserted at a clock edge.
+     * The high byte belongs at the next
+     * address, wrapping if necessary.
      */
 
-    assign din_even = addr[0] ? din[15:8] : din[7:0];
-    assign din_odd  = addr[0] ? din[7:0]  : din[15:8];
+    assign din_even =
+        addr[0] ? din[15:8] : din[7:0];
+
+    assign din_odd =
+        addr[0] ? din[7:0] : din[15:8];
 
     /*
-     * REGISTERED ADDRESS PARITY
-     *
-     * always_ff describes clocked sequential logic.
-     * posedge clk means the rising edge of the clock.
-     *
-     * <= is a nonblocking assignment.
-     *
-     * Capture the address parity at the same clock
-     * edge that captures the memory read outputs.
-     *
-     * This keeps the output byte ordering synchronized
-     * with the memory transaction that produced it.
-     *
-     * If en is zero, retain the previous value.
+     * CAPTURE ADDRESS PARITY
      */
 
     always_ff @(posedge clk) begin
+
         if (en)
             addr_lsb_q <= addr[0];
+
     end
 
     /*
-     * EVEN BYTE MEMORY BANK
+     * EVEN MEMORY BANK
      *
-     * At each rising clock edge, if en is asserted:
+     * Synchronous read and write.
      *
-     *   If we is asserted, write the selected byte.
-     *   Capture the selected byte into dout_even.
-     *
-     * Nonblocking assignments implement read-before-
-     * write behavior in the RTL simulation.
-     *
-     * If en is zero, retain memory and output state.
+     * Nonblocking assignments preserve
+     * read-before-write behavior.
      */
 
     always_ff @(posedge clk) begin
+
         if (en) begin
+
             if (we)
                 mem_even[addr_even] <= din_even;
 
             dout_even <= mem_even[addr_even];
+
         end
+
     end
 
     /*
-     * ODD BYTE MEMORY BANK
-     *
-     * Operates concurrently with the even bank.
-     * Both banks use the same external write enable.
+     * ODD MEMORY BANK
      */
 
     always_ff @(posedge clk) begin
+
         if (en) begin
+
             if (we)
                 mem_odd[addr_odd] <= din_odd;
 
             dout_odd <= mem_odd[addr_odd];
+
         end
+
     end
 
     /*
-     * READ DATA ASSEMBLY
+     * READ DATA ROUTING
      *
-     * Concatenation: {high_byte, low_byte}
+     * Reassemble the two bytes into a
+     * little-endian 16-bit word.
      *
-     * Use the registered address parity rather than
-     * the current address to restore byte ordering.
-     *
-     * Odd starting address:
-     *   High byte = even bank
-     *   Low byte  = odd bank
-     *
-     * Even starting address:
-     *   High byte = odd bank
-     *   Low byte  = even bank
-     *
-     * This is combinational logic and does not
-     * require an additional clock cycle.
+     * Use the registered address parity
+     * because the memory read is synchronous.
      */
 
     assign dout = addr_lsb_q
@@ -209,3 +229,4 @@ module bram64k (
                 : {dout_odd, dout_even};
 
 endmodule
+
