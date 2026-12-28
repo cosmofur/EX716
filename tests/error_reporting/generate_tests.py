@@ -125,8 +125,89 @@ def generate_tests():
         ]
     )
 
+
+    
     print("\nTest generation complete.")
 
+    # --------------------------------------------------------
+    # Stage 1E.2: Additional assembler and instruction errors
+    # --------------------------------------------------------
 
+    write_program(
+        "error_undefined_symbol.asm",
+        [
+            "@PUSH SYMBOL_THAT_DOES_NOT_EXIST",
+        ]
+    )
+
+    write_program(
+        "error_invalid_directive.asm",
+        [
+            "^9",
+        ]
+    )
+
+    write_program(
+        "error_macro_argument.asm",
+        [
+            "@PUSH",
+        ]
+    )
+
+    # Emit an invalid opcode directly as an 8-bit value.
+    write_program(
+        "error_invalid_opcode.asm",
+        [
+            "$$0xFF",
+        ]
+    )
+
+    # --------------------------------------------------------
+    # Stage 1E.3: Diagnostic data accuracy
+    # --------------------------------------------------------
+
+    # Fill the stack with recognizable values.
+    # The overflow must leave the entire stack intact.
+    write_program(
+        "error_stack_contents.asm",
+        full_stack() + [
+            "@PUSH 0xDEAD",
+        ]
+    )
+
+    # ADD requires one existing stack entry.
+    # Execute it with an empty stack.
+    write_program(
+        "error_immediate_operand.asm",
+        [
+            "@ADD 0xBEEF",
+        ]
+    )
+
+    # ADDI reads the operand from memory before attempting
+    # to access the empty hardware stack.
+    write_program(
+        "error_indirect_operand.asm",
+        [
+            "@ADDI 0x0100",
+            "",
+            ".ORG 0x0100",
+            "0xBEEF",
+        ]
+    )
+
+    # ADDII performs two levels of memory dereferencing.
+    write_program(
+        "error_double_indirect_operand.asm",
+        [
+            "@ADDII 0x0100",
+            "",
+            ".ORG 0x0100",
+            "0x0200",
+            "",
+            ".ORG 0x0200",
+            "0xCAFE",
+        ]
+    )
 if __name__ == "__main__":
     generate_tests()

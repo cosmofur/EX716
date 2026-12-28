@@ -378,6 +378,8 @@ class AssemblerContext:
         self.CrossCheck = False
         self.DeviceHandle = None
         self.LoadDepth = 0
+        # Shared FIFO for scripted commands, including nested debuggers.
+        self.DebuggerCommands = deque()
         
 
 
@@ -1792,6 +1794,10 @@ class microcpu:
                 self._error_print("Entering debugger due to fatal error.")
                 with self.error_domain("GENERAL"):
                     debugger("", context)
+            except SystemExit as failure:
+                # A debugger quit must not turn a fatal CPU fault into success.
+                if failure.code not in (None, 0):
+                    raise
             except Exception as failure:
                 self._error_print(f"Debugger failed: {failure}")
         status = self._fatal_exit_status(error)
@@ -6979,6 +6985,12 @@ def resolve_all_forward_references(context, CPU):
 
 def debugger(passline, context: AssemblerContext):
     global InDebugger, breakpoints, tempbreakpoints, EchoFlag, watchbreaks
+    # Explicit commands are appended once; nested calls with an empty
+    # passline consume the remaining commands from the same context.
+    if passline:
+        context.DebuggerCommands.extend(
+            [passline] if isinstance(passline, str) else passline
+        )
     class BankedAddress(int):
         """An integer physical address that retains explicit BANK: notation."""
 
@@ -7054,11 +7066,10 @@ def debugger(passline, context: AssemblerContext):
         else:
             sys.stdout.write(">>")
         sys.stdout.flush()
-        if len(passline) != 0:
-            # passline is a way debugger can be called and process some fixed commands before returning to user inputed commands.
-            safeprint("processing %s\n" % passline)
-            cmdline=passline[0]
-            passline=passline[1:]
+        if context.DebuggerCommands:
+            safeprint("processing %s\n" % list(context.DebuggerCommands))
+            # Consume before dispatch: a command may enter a nested debugger.
+            cmdline = context.DebuggerCommands.popleft()
         else:
             cmdline = input()
         # To file redirection from 'scipted debug files' we also allow possible comments in those files.

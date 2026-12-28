@@ -98,6 +98,36 @@ HOST_PATTERN = (
     r"Host source: .*cpu_base\.py:\d+ \([^)]+\)"
 )
 
+def expected_full_stack_pattern():
+    """
+    Construct a regex matching the entire hardware stack.
+
+    Validate:
+        - All 253 entries are present.
+        - Entries are reported in ascending index order.
+        - Every entry has the correct value.
+        - SFT and TOS are correctly identified.
+        - The failed PUSH has not modified the stack.
+    """
+
+    lines = ["Hardware stack:"]
+
+    for index in range(253):
+        value = (0x1234 + index * 0x0101) & 0xffff
+
+        suffix = ""
+
+        if index == 251:
+            suffix = " SFT"
+        elif index == 252:
+            suffix = " TOS"
+
+        lines.append(
+            f"  {index:03d}: {value:04x}{suffix}"
+        )
+
+    return re.escape("\n".join(lines))
+
 
 TESTS = [
 
@@ -226,6 +256,121 @@ TESTS = [
         forbidden=(
             "FATAL ERROR:",
             "Terminating with status 1",
+        ),
+    ),
+    # --------------------------------------------------------
+    # Stage 1E.2: Additional error categories
+    # --------------------------------------------------------
+
+    TestCase(
+        name="undefined_symbol",
+        filename="generated/error_undefined_symbol.asm",
+        required=(
+            "SYMBOL_THAT_DOES_NOT_EXIST",
+            "ERROR: refusing to execute with unresolved symbols",
+        ),
+        forbidden=ASM_FORBIDDEN,
+    ),
+
+    TestCase(
+        name="invalid_directive",
+        filename="generated/error_invalid_directive.asm",
+        required=ASM_REQUIRED + (
+            "Invalid debug directive",
+            "^9",
+        ),
+        forbidden=ASM_FORBIDDEN,
+        patterns=(HOST_PATTERN,),
+    ),
+
+    TestCase(
+        name="missing_macro_argument",
+        filename="generated/error_macro_argument.asm",
+        required=ASM_REQUIRED + (
+            "Missing argument for @PUSH",
+        ),
+        forbidden=ASM_FORBIDDEN,
+        patterns=(HOST_PATTERN,),
+    ),
+
+    TestCase(
+        name="invalid_opcode",
+        filename="generated/error_invalid_opcode.asm",
+        required=CPU_REQUIRED + (
+            "00:0000",
+            "0xff",
+            "is invalid",
+        ),
+        patterns=(
+            HOST_PATTERN,
+            r"SP: 00 \(0 entries\)",
+        ),
+    ),
+
+    # --------------------------------------------------------
+    # Stage 1E.3: Diagnostic accuracy
+    # --------------------------------------------------------
+
+    TestCase(
+        name="stack_contents",
+        filename="generated/error_stack_contents.asm",
+        required=CPU_REQUIRED + (
+            "00:02f7 PUSH",
+            "Operand: dead",
+        ),
+        patterns=(
+            HOST_PATTERN,
+            r"SP: fd \(253 entries\)",
+            expected_full_stack_pattern(),
+        ),
+    ),
+
+    TestCase(
+        name="immediate_operand",
+        filename="generated/error_immediate_operand.asm",
+        required=CPU_REQUIRED + (
+            "00:0000 ADD (0x0f) length=3",
+            "Operand: beef",
+        ),
+        forbidden=(
+            "[I]",
+            "[II]",
+        ),
+        patterns=(
+            HOST_PATTERN,
+            r"SP: 00 \(0 entries\)",
+        ),
+    ),
+
+    TestCase(
+        name="indirect_operand",
+        filename="generated/error_indirect_operand.asm",
+        required=CPU_REQUIRED + (
+            "00:0000 ADDI (0x11) length=3",
+            "Operand: 0100",
+            "[I]  000100: beef",
+        ),
+        forbidden=(
+            "[II]",
+        ),
+        patterns=(
+            HOST_PATTERN,
+            r"SP: 00 \(0 entries\)",
+        ),
+    ),
+
+    TestCase(
+        name="double_indirect_operand",
+        filename="generated/error_double_indirect_operand.asm",
+        required=CPU_REQUIRED + (
+            "00:0000 ADDII (0x12) length=3",
+            "Operand: 0100",
+            "[I]  000100: 0200",
+            "[II] 000200: cafe",
+        ),
+        patterns=(
+            HOST_PATTERN,
+            r"SP: 00 \(0 entries\)",
         ),
     ),
 ]

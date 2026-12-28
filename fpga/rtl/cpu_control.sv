@@ -408,6 +408,139 @@ module cpu_control (
                 decoded_operand_source = SRC_UNARY;
                 decoded_writeback = WB_REPLACE;
             end
+          // =================================================
+            // Group B: Immediate operand instructions
+            //
+            // Operand A = TOS
+            // Operand B = immediate word fetched from CS:PC
+            //
+            // Arithmetic and logical instructions replace TOS.
+            // CMP updates FLAGS without modifying the stack.
+            // =================================================
+
+            `OP_ADD: begin
+                decoded_alu_operation = ALU_ADD;
+                decoded_operand_source = SRC_IMMEDIATE;
+                decoded_writeback = WB_REPLACE;
+            end
+            `OP_SUB: begin
+                decoded_alu_operation = ALU_SUB;
+                decoded_operand_source = SRC_IMMEDIATE;
+                decoded_writeback = WB_REPLACE;
+            end
+            `OP_CMP: begin
+                decoded_alu_operation = ALU_SUB;
+                decoded_operand_source = SRC_IMMEDIATE;
+                decoded_writeback = WB_FLAGS_ONLY;
+            end
+            `OP_AND: begin
+                decoded_alu_operation = ALU_AND;
+                decoded_operand_source = SRC_IMMEDIATE;
+                decoded_writeback = WB_REPLACE;
+            end
+            `OP_OR: begin
+                decoded_alu_operation = ALU_OR;
+                decoded_operand_source = SRC_IMMEDIATE;
+                decoded_writeback = WB_REPLACE;
+            end
+            `OP_XOR: begin
+                decoded_alu_operation = ALU_XOR;
+                decoded_operand_source = SRC_IMMEDIATE;
+                decoded_writeback = WB_REPLACE;
+            end
+
+            // =================================================
+            // Group B: Indirect operand instructions
+            //
+            // The immediate word is a 16-bit memory address
+            // within the active data segment.
+            //
+            // TEMP1 initially contains that address and is
+            // subsequently replaced by the word read from memory.
+            //
+            // Operand A = TOS
+            // Operand B = memory[active_data_segment:address]
+            // =================================================
+
+            `OP_ADDI: begin
+                decoded_alu_operation = ALU_ADD;
+                decoded_operand_source = SRC_INDIRECT;
+                decoded_writeback = WB_REPLACE;
+            end
+            `OP_SUBI: begin
+                decoded_alu_operation = ALU_SUB;
+                decoded_operand_source = SRC_INDIRECT;
+                decoded_writeback = WB_REPLACE;
+            end
+            `OP_CMPI: begin
+                decoded_alu_operation = ALU_SUB;
+                decoded_operand_source = SRC_INDIRECT;
+                decoded_writeback = WB_FLAGS_ONLY;
+            end
+            `OP_ANDI: begin
+                decoded_alu_operation = ALU_AND;
+                decoded_operand_source = SRC_INDIRECT;
+                decoded_writeback = WB_REPLACE;
+            end
+            `OP_ORI: begin
+                decoded_alu_operation = ALU_OR;
+                decoded_operand_source = SRC_INDIRECT;
+                decoded_writeback = WB_REPLACE;
+            end
+            `OP_XORI: begin
+                decoded_alu_operation = ALU_XOR;
+                decoded_operand_source = SRC_INDIRECT;
+                decoded_writeback = WB_REPLACE;
+            end
+
+            // =================================================
+            // Group B: Double-indirect operand instructions
+            //
+            // The immediate word identifies a memory location
+            // containing another 16-bit memory address.
+            //
+            // TEMP1 is replaced after each successful memory
+            // read. After two reads it contains the final
+            // operand rather than an address.
+            //
+            // Both memory reads use the same active data
+            // segment, including any future segment override.
+            //
+            // Operand A = TOS
+            // Operand B = final dereferenced word
+            // =================================================
+
+            `OP_ADDII: begin
+                decoded_alu_operation = ALU_ADD;
+                decoded_operand_source = SRC_DOUBLE_INDIRECT;
+                decoded_writeback = WB_REPLACE;
+            end
+            `OP_SUBII: begin
+                decoded_alu_operation = ALU_SUB;
+                decoded_operand_source = SRC_DOUBLE_INDIRECT;
+                decoded_writeback = WB_REPLACE;
+            end
+            `OP_CMPII: begin
+                decoded_alu_operation = ALU_SUB;
+                decoded_operand_source = SRC_DOUBLE_INDIRECT;
+                decoded_writeback = WB_FLAGS_ONLY;
+            end
+            `OP_ANDII: begin
+                decoded_alu_operation = ALU_AND;
+                decoded_operand_source = SRC_DOUBLE_INDIRECT;
+                decoded_writeback = WB_REPLACE;
+            end
+            `OP_ORII: begin
+                decoded_alu_operation = ALU_OR;
+                decoded_operand_source = SRC_DOUBLE_INDIRECT;
+                decoded_writeback = WB_REPLACE;
+            end
+            `OP_XORII: begin
+                decoded_alu_operation = ALU_XOR;
+                decoded_operand_source = SRC_DOUBLE_INDIRECT;
+                decoded_writeback = WB_REPLACE;
+            end
+            
             default: begin
             end
         endcase
@@ -428,13 +561,27 @@ module cpu_control (
                 decoded_min_sp = 8'd1;
                 decoded_source_supported = 1'b1;
             end
-            SRC_IMMEDIATE, SRC_INDIRECT, SRC_DOUBLE_INDIRECT:
+            // Immediate ALU instructions require one existing
+            // stack entry. The second operand is fetched from
+            // instruction memory into TEMP1.
+
+            SRC_IMMEDIATE: begin
                 decoded_min_sp = 8'd1;
+                decoded_source_supported = 1'b1;
+            end
+
+            // Indirect and double-indirect addressing remain
+            // disabled until the dereference states are ready.
+
+            SRC_INDIRECT, SRC_DOUBLE_INDIRECT: begin
+                decoded_min_sp = 8'd1;
+            end
+
             default: begin
             end
         endcase
     end
-
+    
     // ALU input selection is independent of result writeback.
     // Keep this in a separate combinational block to avoid
     // simulator delta-cycle feedback through the ALU result.
@@ -696,21 +843,47 @@ module cpu_control (
 
                         end
 
-                        // All computational ALU instructions use
-                        // the same source-based prerequisite check.
-                        default: begin
+                         default: begin
+
+                            // Reject unsupported instructions.
+
                             if (!decoded_source_supported ||
                                 decoded_writeback == WB_NONE) begin
+
                                 fault_code_d = FAULT_OPCODE;
                                 state_d = STATE_FAULT;
+
+                            // Validate the stack before acquiring
+                            // any additional memory operands.
+
                             end else if (stack_sp < decoded_min_sp) begin
+
                                 fault_code_d = FAULT_UNDERFLOW;
                                 state_d = STATE_FAULT;
+
+                            end else if (
+                                decoded_operand_source == SRC_IMMEDIATE
+                            ) begin
+
+                                // Immediate addressing requires
+                                // no subsequent dereference.
+                                //
+                                // Fetch the 16-bit operand from
+                                // CS:PC using the existing operand
+                                // acquisition states.
+
+                                deref_remaining_d = 2'd0;
+                                state_d = STATE_OPERAND_REQUEST;
+
                             end else begin
+
+                                // Stack and unary instructions
+                                // already have all their operands.
+
                                 state_d = STATE_EXEC_ALU;
+
                             end
                         end
-
                     endcase
 
                 end
@@ -796,18 +969,22 @@ module cpu_control (
 
                 end
 
-
                 // ============================================
                 // OPERAND_RELEASE
                 //
-                // Release the memory transaction.
+                // Release the memory transaction and wait
+                // until the memory subsystem deasserts ready.
                 //
                 // TEMP1 now contains the immediate operand.
+                // PC has already advanced past the operand.
                 //
-                // The IR still contains the original opcode.
-                // As more immediate instructions are added,
-                // this case statement will select their
-                // corresponding execution states.
+                // PUSH uses its dedicated stack execution state.
+                //
+                // Immediate ALU instructions proceed to the
+                // shared ALU execution state.
+                //
+                // The original opcode remains in IR throughout
+                // operand acquisition and execution.
                 // ============================================
 
                 STATE_OPERAND_RELEASE: begin
@@ -824,8 +1001,23 @@ module cpu_control (
 
                             default: begin
 
-                                fault_code_d = FAULT_STATE;
-                                state_d      = STATE_FAULT;
+                                if (decoded_source_supported &&
+                                    decoded_operand_source ==
+                                        SRC_IMMEDIATE &&
+                                    decoded_writeback != WB_NONE) begin
+
+                                    // TEMP1 contains the final
+                                    // operand. No additional
+                                    // memory reads are needed.
+
+                                    state_d = STATE_EXEC_ALU;
+
+                                end else begin
+
+                                    fault_code_d = FAULT_STATE;
+                                    state_d      = STATE_FAULT;
+
+                                end
 
                             end
 
@@ -834,7 +1026,6 @@ module cpu_control (
                     end
 
                 end
-
 
                 // ============================================
                 // EXEC_PUSH
