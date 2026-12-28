@@ -1742,56 +1742,85 @@ class microcpu:
         line = getattr(context, "CurrentSourceLine", 0) or (getattr(context, "FileLineNum", -1) + 1)
         self._error_print(f"  {filename}:{line}")
 
-    def raiseerror(self, idcode, *, domain=None):
-        """Report a fatal error using the explicit or enclosing operation domain."""
+    def _capture_error_context(self, idcode, domain, location):
+        """Capture reporting metadata before diagnostics or debugger entry.
+
+        The emulator context is a reference, not a copy of guest memory.
+        Host location is supplied by raiseerror so it identifies its caller.
+        """
         message = str(idcode)
-        domain = domain if domain is not None else getattr(self, "_error_domain", "GENERAL")
+        if domain is None:
+            domain = getattr(self, "_error_domain", "GENERAL")
         if domain not in ("ASSEMBLER", "CPU", "INTERNAL", "GENERAL"):
             domain = "GENERAL"
+        return dict(message=message, domain=domain, location=location,
+                    context=globals().get("current_context"))
+
+    def _report_error(self, error):
+        """Report diagnostics only; do not invoke the debugger or exit."""
+        domain = error["domain"]
+        context = error["context"]
+        self._error_print(f"\nEX716 {domain} FATAL ERROR: {error['message']}")
+        self._error_print(f"Host source: {error['location']}")
+        if domain == "CPU":
+            self._error_section("CPU registers", self._error_dump_registers)
+            self._error_section("Faulting Python instruction", self._error_dump_instruction)
+            self._error_section("Hardware stack", self._error_dump_stack)
+            self._error_section("Guest source", lambda: self._error_dump_source(context))
+            self._error_section("Instruction trace", lambda: self._error_dump_trace(context))
+        elif domain == "ASSEMBLER":
+            self._error_section("Assembly source", lambda: self._error_dump_assembly_source(context))
+        elif domain == "INTERNAL" and sys.exc_info()[0] is not None:
+            import traceback
+            self._error_section("Python traceback", lambda: self._error_print(traceback.format_exc()))
+
+    def _fatal_exit_status(self, error):
+        """Process status is independent of legacy diagnostic numbers.
+
+        1 = fatal operation failure; 99 = missing startup context.
+        These are host process statuses, not architectural fault codes.
+        """
+        return 99 if error["context"] is None else 1
+
+    def _handle_fatal_error(self, error):
+        """Recovery policy: retain interactive CPU debugger behavior."""
+        context = error["context"]
+        if context is None:
+            self._error_print("No emulator context; skipping debugger.")
+        elif error["domain"] == "CPU":
+            try:
+                self._error_print("Entering debugger due to fatal error.")
+                with self.error_domain("GENERAL"):
+                    debugger("", context)
+            except Exception as failure:
+                self._error_print(f"Debugger failed: {failure}")
+        status = self._fatal_exit_status(error)
+        self._error_print(f"Terminating with status {status}")
+        raise SystemExit(status)
+
+    def raiseerror(self, idcode, *, domain=None):
+        """Coordinate capture, reporting and recovery; never return normally."""
         if getattr(self, "_reporting_error", False):
-            self._error_print(f"Secondary fatal error: {message}")
+            self._error_print(f"Secondary fatal error: {idcode}")
             raise SystemExit(1)
         self._reporting_error = True
         try:
             caller = sys._getframe(1)
             location = f"{caller.f_code.co_filename}:{caller.f_lineno} ({caller.f_code.co_name})"
             del caller
-            self._error_print(f"\nEX716 {domain} FATAL ERROR: {message}")
-            self._error_print(f"Host source: {location}")
-            context = globals().get("current_context")
-            valid = int(message[:3]) if message[:3].isdigit() else -1
+            error = self._capture_error_context(idcode, domain, location)
             try:
                 restore_tty()
-            except Exception as error:
-                self._error_print(f"TTY restoration failed: {error}")
-            if domain == "CPU":
-                self._error_section("CPU registers", self._error_dump_registers)
-                self._error_section("Faulting Python instruction", self._error_dump_instruction)
-                self._error_section("Hardware stack", self._error_dump_stack)
-                self._error_section("Guest source", lambda: self._error_dump_source(context))
-                self._error_section("Instruction trace", lambda: self._error_dump_trace(context))
-            elif domain == "ASSEMBLER":
-                self._error_section("Assembly source", lambda: self._error_dump_assembly_source(context))
-            elif domain == "INTERNAL":
-                # An active Python exception is optional; do not fabricate a traceback.
-                if sys.exc_info()[0] is not None:
-                    import traceback
-                    self._error_section("Python traceback", lambda: self._error_print(traceback.format_exc()))
-            if context is None:
-                self._error_print("No emulator context; skipping debugger.")
-                raise SystemExit(99)
-            if domain == "CPU":
-                try:
-                    self._error_print("Entering debugger due to fatal error.")
-                    # Debugger commands are not themselves CPU execution.
-                    # Nested evalpc/loadfile calls establish their own domains.
-                    with self.error_domain("GENERAL"):
-                        debugger("", context)
-                except Exception as error:
-                    self._error_print(f"Debugger failed: {error}")
-            # A normal debugger return must not resume the failed operation.
-            self._error_print(f"Terminating with status {valid}")
-            raise SystemExit(valid)
+            except Exception as failure:
+                self._error_print(f"TTY restoration failed: {failure}")
+            try:
+                self._report_error(error)
+            except Exception as failure:
+                self._error_print(f"Error reporting failed: {failure}")
+                self._error_print(f"Original fatal error: {error['message']}")
+            self._handle_fatal_error(error)
+            # Defensive fallback if a future recovery policy returns.
+            raise SystemExit(self._fatal_exit_status(error))
         finally:
             self._reporting_error = False
 
