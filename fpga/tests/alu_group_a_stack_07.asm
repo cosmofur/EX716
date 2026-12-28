@@ -1,0 +1,9 @@
+I common.mc
+.ORG 0
+@PUSH 0
+@PUSH 1
+@CMPS
+@POPNULL
+@POPNULL
+@PUSH 0x1234
+@XORS

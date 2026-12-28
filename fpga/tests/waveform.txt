@@ -1,0 +1,4 @@
+Start gtkwave with
+
+cd .../fpga folder
+gtkwave build/core_alu.vcd build/core_alu.gtkw &

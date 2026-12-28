@@ -2,16 +2,19 @@
 // EX716 CPU Core
 //
 // Integrates the CPU controller, register subsystem and
-// hardware stack.
+// hardware stack and ALU.
 //
 // The memory subsystem is external to this module.
 //
-// Phase 2 supported instructions:
+// Phase 3 supported instructions:
 //
 //     NOP
 //     PUSH
 //     DUP
 //     POPNULL
+//     ADDS
+//     SUBS
+//     CMPS
 //
 // This module contains no independent sequential logic.
 // All persistent CPU state is stored in its submodules.
@@ -85,6 +88,23 @@ module cpu_core (
     // hardware register. Here these declarations represent
     // connections between instantiated hardware modules.
     // ========================================================
+    
+    // --------------------------------------------------------
+    // ALU interface
+    //
+    // These signals connect the controller, combinational
+    // ALU and architectural FLAGS register.
+    // --------------------------------------------------------
+
+    logic [15:0] alu_operand_a;
+    logic [15:0] alu_operand_b;
+
+    logic [3:0]  alu_operation;
+
+    logic [15:0] alu_result;
+    logic [3:0]  alu_flags_out;
+
+    logic        flags_load;
 
 
     // --------------------------------------------------------
@@ -202,6 +222,23 @@ module cpu_core (
         .stack_operation (stack_operation),
         .stack_din       (stack_din),
 
+        // Stack operands and depth
+
+        .stack_tos     (tos),
+        .stack_sft     (sft),
+        .stack_sp      (sp),
+
+        // ALU interface
+
+        .alu_operand_a (alu_operand_a),
+        .alu_operand_b (alu_operand_b),
+        .alu_operation (alu_operation),
+        .alu_result    (alu_result),
+
+        // FLAGS register write enable
+
+        .flags_load    (flags_load),
+
         // External memory interface
 
         .mem_req         (mem_req),
@@ -282,15 +319,15 @@ module cpu_core (
 
         // Arithmetic and control flags
 
-        .flags_load  (1'b0),
-        .flags_din   (4'h0),
+        .flags_load (flags_load),
+        .flags_din  (alu_flags_out),
         .flags       (flags),
 
         // Temporary operand register
 
         .temp1_load  (temp1_load),
         .temp1_din   (temp1_din),
-        .temp1       (temp1)
+        .temp1       (temp1)                        
 
     );
 
@@ -349,6 +386,31 @@ module cpu_core (
         .underflow       (stack_underflow),
         .index_error     (stack_index_error),
         .operation_error (stack_operation_error)
+
+    );
+
+    // ========================================================
+    // Arithmetic Logic Unit
+    //
+    // This module is entirely combinational.
+    //
+    // It does not require a clock or reset signal.
+    //
+    // Its result and flags outputs continuously reflect
+    // the selected operation and current input values.
+    // ========================================================
+
+    alu16 arithmetic_unit (
+
+        .operand_a (alu_operand_a),
+        .operand_b (alu_operand_b),
+
+        .operation (alu_operation),
+
+        .flags_in  (flags[3:0]),
+
+        .result    (alu_result),
+        .flags_out (alu_flags_out)
 
     );
 
