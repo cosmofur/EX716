@@ -1,0 +1,6 @@
+I common.mc
+
+.ORG 0
+
+@PUSH 0x1234
+@THIS_MACRO_DOES_NOT_EXIST
