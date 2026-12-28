@@ -40,6 +40,7 @@ module cpu_control (
     input logic [7:0]   ir,
     input logic [15:0]  pc,
     input logic [7:0]   cs,
+    input logic [7:0]   ds,
     input logic [15:0]  temp1,
 
     // --------------------------------------------------------
@@ -119,9 +120,9 @@ module cpu_control (
 
     // Current architectural stack values.
 
-    input  logic [15:0] stack_tos,
-    input  logic [15:0] stack_sft,
-    input  logic [7:0]  stack_sp,
+    input logic [15:0]  stack_tos,
+    input logic [15:0]  stack_sft,
+    input logic [7:0]   stack_sp,
 
     // ALU operand and operation selection.
 
@@ -131,7 +132,7 @@ module cpu_control (
 
     // Combinational result returned by the ALU.
 
-    input  logic [15:0] alu_result,
+    input logic [15:0]  alu_result,
 
     // Architectural FLAGS register write enable.
 
@@ -256,6 +257,13 @@ module cpu_control (
         STATE_EXEC_DUP        = 4'h9,
         STATE_EXEC_POPNULL    = 4'hA,
         STATE_EXEC_ALU  = 4'hB,
+        // Indirect operand memory transaction.
+        // These states can be repeated for double-indirect
+        // addressing without duplicating the memory logic.
+
+        STATE_DEREF_REQUEST   = 4'hC,
+        STATE_DEREF_WAIT      = 4'hD,
+        STATE_DEREF_RELEASE   = 4'hE,
 
         STATE_FAULT           = 4'hF
 
@@ -274,7 +282,19 @@ module cpu_control (
 
     logic       instr_done_d;
     logic [3:0] fault_code_d;
+    
+    // Number of indirect memory reads remaining for the
+    // current instruction.
+    //
+    // 0 = Operand acquisition complete.
+    // 1 = One indirect memory read remaining.
+    // 2 = Two indirect memory reads remaining.
+    //
+    // _q holds the current registered counter value.
+    // _d holds the next value calculated by the controller.
 
+    logic [1:0] deref_remaining_q;
+    logic [1:0] deref_remaining_d;
 
     // ========================================================
     // Sequential state storage
@@ -290,12 +310,16 @@ module cpu_control (
             state_q    <= STATE_FETCH_REQUEST;
             instr_done <= 1'b0;
             fault_code <= FAULT_NONE;
+            // No pending indirect reads following reset.
+            deref_remaining_q <= 2'd0;
 
         end else begin
 
             state_q    <= state_d;
             instr_done <= instr_done_d;
             fault_code <= fault_code_d;
+            // Register the next dereference counter value.
+            deref_remaining_q <= deref_remaining_d;
 
         end
 
@@ -306,6 +330,10 @@ module cpu_control (
 
     assign fault = (state_q == STATE_FAULT);
 
+    // Active data segment selection
+    logic [7:0] active_data_segment;
+
+    assign active_data_segment = ds;
 
     // ========================================================
     // Combinational ALU instruction decoder
@@ -451,7 +479,10 @@ module cpu_control (
         state_d      = state_q;
         fault_code_d = fault_code;
         instr_done_d = 1'b0;
+        // Preserve the dereference counter unless the current
+        // controller state explicitly changes it.
 
+        deref_remaining_d = deref_remaining_q;
 
         // ----------------------------------------------------
         // Default register controls

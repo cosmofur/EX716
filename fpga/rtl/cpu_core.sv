@@ -22,8 +22,8 @@
 
 module cpu_core (
 
-    input logic clk,
-    input logic reset,
+    input logic         clk,
+    input logic         reset,
 
     // --------------------------------------------------------
     // External memory request interface
@@ -38,17 +38,17 @@ module cpu_core (
     // External memory response interface
     // --------------------------------------------------------
 
-    input logic [15:0] mem_dout,
-    input logic        mem_ready,
-    input logic        mem_error,
+    input logic [15:0]  mem_dout,
+    input logic         mem_ready,
+    input logic         mem_error,
 
     // --------------------------------------------------------
     // Instruction execution diagnostics
     // --------------------------------------------------------
 
-    output logic       instr_done,
-    output logic       fault,
-    output logic [3:0] fault_code,
+    output logic        instr_done,
+    output logic        fault,
+    output logic [3:0]  fault_code,
 
     // --------------------------------------------------------
     // Architectural state observation
@@ -194,6 +194,7 @@ module cpu_core (
         .ir              (ir),
         .pc              (pc),
         .cs              (cs),
+        .ds              (ds),
         .temp1           (temp1),
 
         // Instruction register controls
