@@ -51,6 +51,7 @@ except ImportError:
     fcntl = None
     HAS_POSIX_TTY = False
 
+from contextlib import contextmanager
 from collections import deque
 from dataclasses import dataclass, field
 
@@ -1441,6 +1442,8 @@ class microcpu:
 
     def __init__(self, origin, memsize):
         self.pc = origin
+        # Host-only diagnostic context; never an architectural register.
+        self._fault_instruction = None
         self.CS = 0
         self.DS = 0
         self.ES = 0
@@ -1605,114 +1608,192 @@ class microcpu:
             OutLine = int(digitsonly(line_info))
         return FileLineData.get_nearest_address(OutFile, OutLine)
 
-    def raiseerror(self, idcode):
-        global  DebugOut
-
-        valid = -1
-        try:
-            restore_tty()
-        except Exception as e:
-            safeprint("TTY Setup Error:", e, file=DebugOut)
-
-        try:
-            safeprint("CPU State:", file=DebugOut)
-            i = getattr(self, "pc", -1)
-            mem = getattr(self, "memspace", {})
-
-            if current_context is None:
-                safeprint("Emulator failed to startup. Code: %s" % idcode, file=DebugOut)
-                sys.exit(99)
-            source_file = (getattr(current_context, "CurrentSourceFile", "") or
-                           current_context.ActiveFile)
-            source_line = (getattr(current_context, "CurrentSourceLine", 0) or
-                           (current_context.FileLineNum + 1))
-            safeprint(f"Filename: {source_file}:{source_line}")
-
-            if 0 <= i < 0xffff:
+    @staticmethod
+    def _error_print(message):
+        """Do not depend on safeprint or a functioning debug log."""
+        for stream in (globals().get("DebugOut"), sys.stderr, sys.__stderr__):
+            if stream is not None:
                 try:
-                    try:
-                        code_address = self.code_address(i)
-                        optcode = mem[code_address]
-                    except:
-                        optcode = 0
-                    # This is fault reporting, so never route instruction
-                    # operands through DS.  Doing so after a CS0 bootstrap
-                    # selects DS1 could itself raise an unrelated boundary
-                    # error and hide the original failure.
-                    operand_address = self.code_address(i + 1)
-                    P1 = self.getwordmem(operand_address)
-                    PI = 0
-                    PII = 0
-                    # These indirect values are display-only.  A valid word
-                    # operand may point at the final byte in a segment, where
-                    # an attempted *word* dereference is invalid.
-                    if P1 < MAXMEMSP:
-                        data_address = self.data_address(P1)
-                        PI = self.getwordmem(data_address)
-                        if PI < MAXMEMSP:
-                            indirect_address = self.data_address(PI)
-                            PII = self.getwordmem(indirect_address)
-                    ZF = 1 if self.flags & 1 else 0
-                    NF = 1 if self.flags & 2 else 0
-                    CF = 1 if self.flags & 4 else 0
-                    OF = 1 if self.flags & 8 else 0
-                    opname = OPTSYM[optcode] if optcode < len(OPTSYM) else f"OP{optcode:02x}"
-                    outline = "D%02xE%02xC%02x:%04x:%8s P1:%04x [I]:%04x [II]:%04x Z%d N%d C%d O%d" % (
-                        self.DS, self.ES, self.CS, i, opname, P1, PI, PII, ZF, NF, CF, OF
-                    )
-                    safeprint(outline, file=DebugOut)
-                    pline = self.FindWhatLine(i)
-                    if pline is not None:
-                        safeprint(f"Line: {pline}", file=DebugOut)
-                except Exception as e:
-                    safeprint("Error printing instruction context:", e, file=DebugOut)
-            else:
-                safeprint("Invalid PC: %06x" % i, file=DebugOut)
+                    print(message, file=stream, flush=True)
+                    return
+                except Exception:
+                    pass
 
-            # Dump stack if present
-            try:
-                sp = self.hwstacksp
-                if 0 < sp < 255:
-                    for idx in range(sp - 1):
-                        val = int(self.hwstack[idx])
-                        safeprint(" %04x" % val, file=DebugOut, end="")
-                    safeprint(" ", file=DebugOut)
-                else:
-                    safeprint("Stack Empty or Invalid SP: %02x" % sp, file=DebugOut)
-                    self.hwstacksp = 0
-            except Exception as e:
-                safeprint("Stack dump error:", e, file=DebugOut)
-
-            # Print ID code
-            trace_tail = getattr(current_context, "TraceTail", None)
-            if trace_tail is not None:
-                safeprint("Instruction trace tail (oldest first; %d records):" % len(trace_tail), file=DebugOut)
-                for record in trace_tail:
-                    source = self.FindWhatLine(record["pc"])
-                    safeprint(
-                        "  {pc:04x}->{next_pc:04x} {opname:<8} arg={argument:04x} "
-                        "sp={sp:02x} top=[{stack}] DS={ds:02x} ES={es:02x} CS={cs:02x} {source}".format(
-                            source=source or "", **record),
-                        file=DebugOut)
-            safeprint("Error Number: %s at PC:0x%04x" % (idcode, i), file=DebugOut)
-            safeprint("%s:%s" % (source_file, source_line))
-            if idcode[:3].isdigit():
-                valid = int(idcode[:3])
-        except Exception as e:
-            safeprint("Error decoding idcode:", e, file=DebugOut)
-            valid = -1
-
-        # Always try to enter the debugger if we're in dev mode
+    def _error_section(self, title, action):
+        """A failed diagnostic must not suppress the remaining sections."""
+        self._error_print(f"\n{title}:")
         try:
-            safeprint("Entering debugger due to fatal error.", file=DebugOut)
-            debugger("", current_context)
-        except Exception as e:
-            safeprint("Debugger failed: %s" % e, file=DebugOut)
-            safeprint("Falling back to sys.exit(%d)" % valid, file=DebugOut)
-            sys.exit(valid)
+            action()
+        except Exception as error:
+            self._error_print(f"  Unavailable: {type(error).__name__}: {error}")
 
+    def _error_dump_registers(self):
+        for name, label, width in (("CS", "CS", 2), ("DS", "DS", 2),
+                                   ("ES", "ES", 2), ("pc", "PC", 4),
+                                   ("flags", "FLAGS", 2), ("hwstacksp", "SP", 2)):
+            try:
+                value = int(getattr(self, name))
+                display = f"{value:0{width}x}"
+                if name == "hwstacksp":
+                    display += f" ({value} entries)"
+                if name == "flags":
+                    display += " [" + " ".join(
+                        f"{n}={int(bool(value & m))}"
+                        for n, m in (("Z", 1), ("N", 2), ("C", 4), ("O", 8))) + "]"
+            except (AttributeError, TypeError, ValueError, OverflowError):
+                display = "unavailable or invalid"
+            self._error_print(f"  {label}: {display}")
+        mode = getattr(self, "SegmentMode", None)
+        self._error_print("  Segment mode: " + ("Unavailable" if mode is None else
+                          "Enabled" if mode else "Disabled"))
+        override = getattr(self, "segment_override", None)
+        self._error_print("  Segment override: " + ("None" if override is None else f"{int(override):02x}"))
 
+    def _error_dump_instruction(self):
+        snapshot = getattr(self, "_fault_instruction", None)
+        if snapshot is None:
+            self._error_print("  No active Python instruction recorded.")
+            return
+        cs, pc, data_segment, opcode, operand = snapshot
+        if opcode is None:
+            self._error_print(f"  {cs:02x}:{pc:04x} (opcode fetch incomplete)")
+            return
+        name = OPTSYM[opcode] if opcode < len(OPTSYM) else f"OP{opcode:02x}"
+        size = self.op_size[opcode]
+        self._error_print(f"  {cs:02x}:{pc:04x} {name} (0x{opcode:02x}) length={size}")
+        if size != 3 or operand is None:
+            return
+        self._error_print(f"  Operand: {operand:04x}")
+        # Inspect RAM using the segment selected at instruction entry.
+        # Values are diagnostic observations, not saved bus transactions.
+        indirect = {"PUSHI", "PUSHII", "POPII", "CMPI", "CMPII",
+                    "ADDI", "ADDII", "SUBI", "SUBII", "ORI", "ORII",
+                    "ANDI", "ANDII", "XORI", "XORII", "JMPI"}
+        double = {"PUSHII", "CMPII", "ADDII", "SUBII", "ORII", "ANDII", "XORII"}
+        if name in indirect:
+            addr = (data_segment << 16) | operand
+            value = self.getwordmem(addr)
+            self._error_print(f"  [I]  {addr:06x}: {value:04x} (raw memory at report time)")
+            if name in double:
+                addr = (data_segment << 16) | value
+                value = self.getwordmem(addr)
+                self._error_print(f"  [II] {addr:06x}: {value:04x} (raw memory at report time)")
 
+    def _error_dump_stack(self):
+        sp = int(self.hwstacksp)
+        if not 0 <= sp <= min(MAXHWSTACK, len(self.hwstack)):
+            raise ValueError(f"Invalid SP: {sp}; stack left unchanged")
+        if sp == 0:
+            self._error_print("  Empty")
+        for index in range(sp):
+            suffix = " TOS" if index == sp - 1 else " SFT" if index == sp - 2 else ""
+            self._error_print(f"  {index:03d}: {int(self.hwstack[index]):04x}{suffix}")
+
+    def _error_dump_source(self, context):
+        snapshot = getattr(self, "_fault_instruction", None)
+        if snapshot is not None:
+            cs, pc, _, _, _ = snapshot
+            # Exact mapping only: nearest-lower can identify unrelated data.
+            source = self.FindWhatLine(pc, bank=cs, exact=True)
+            self._error_print(f"  Faulting instruction source: {source or 'No exact source mapping'}")
+        elif context is not None:
+            filename = getattr(context, "CurrentSourceFile", "") or getattr(context, "ActiveFile", "?")
+            line = getattr(context, "CurrentSourceLine", 0) or (getattr(context, "FileLineNum", -1) + 1)
+            self._error_print(f"  Last assembly context: {filename}:{line} (not a runtime PC mapping)")
+        else:
+            self._error_print("  Not available")
+
+    def _error_dump_trace(self, context):
+        tail = getattr(context, "TraceTail", None)
+        if tail is None:
+            self._error_print("  Not available")
+            return
+        self._error_print(f"  {len(tail)} records, oldest first")
+        for record in tail:
+            try:
+                self._error_print(
+                    "  {cs:02x}:{pc:04x}->{next_pc:04x} {opname:<8} arg={argument:04x} "
+                    "sp={sp:02x} top=[{stack}] DS={ds:02x} ES={es:02x}".format(**record))
+                try:
+                    info = self.FindWhatLineInfo(record["pc"], bank=record["cs"])
+                    if info:
+                        self._error_print(f"    {info[0]}:{info[1]}")
+                except Exception as error:
+                    self._error_print(f"    Source unavailable: {error}")
+            except Exception as error:
+                self._error_print(f"  Invalid trace record: {error}")
+
+    @contextmanager
+    def error_domain(self, domain):
+        """Scope diagnostic classification to an operation, including nested calls."""
+        previous = getattr(self, "_error_domain", "GENERAL")
+        self._error_domain = domain
+        try:
+            yield
+        finally:
+            self._error_domain = previous
+
+    def _error_dump_assembly_source(self, context):
+        """Report assembler context without consulting the CPU's runtime PC."""
+        if context is None:
+            self._error_print("  Not available")
+            return
+        filename = getattr(context, "CurrentSourceFile", "") or getattr(context, "ActiveFile", "?")
+        line = getattr(context, "CurrentSourceLine", 0) or (getattr(context, "FileLineNum", -1) + 1)
+        self._error_print(f"  {filename}:{line}")
+
+    def raiseerror(self, idcode, *, domain=None):
+        """Report a fatal error using the explicit or enclosing operation domain."""
+        message = str(idcode)
+        domain = domain if domain is not None else getattr(self, "_error_domain", "GENERAL")
+        if domain not in ("ASSEMBLER", "CPU", "INTERNAL", "GENERAL"):
+            domain = "GENERAL"
+        if getattr(self, "_reporting_error", False):
+            self._error_print(f"Secondary fatal error: {message}")
+            raise SystemExit(1)
+        self._reporting_error = True
+        try:
+            caller = sys._getframe(1)
+            location = f"{caller.f_code.co_filename}:{caller.f_lineno} ({caller.f_code.co_name})"
+            del caller
+            self._error_print(f"\nEX716 {domain} FATAL ERROR: {message}")
+            self._error_print(f"Host source: {location}")
+            context = globals().get("current_context")
+            valid = int(message[:3]) if message[:3].isdigit() else -1
+            try:
+                restore_tty()
+            except Exception as error:
+                self._error_print(f"TTY restoration failed: {error}")
+            if domain == "CPU":
+                self._error_section("CPU registers", self._error_dump_registers)
+                self._error_section("Faulting Python instruction", self._error_dump_instruction)
+                self._error_section("Hardware stack", self._error_dump_stack)
+                self._error_section("Guest source", lambda: self._error_dump_source(context))
+                self._error_section("Instruction trace", lambda: self._error_dump_trace(context))
+            elif domain == "ASSEMBLER":
+                self._error_section("Assembly source", lambda: self._error_dump_assembly_source(context))
+            elif domain == "INTERNAL":
+                # An active Python exception is optional; do not fabricate a traceback.
+                if sys.exc_info()[0] is not None:
+                    import traceback
+                    self._error_section("Python traceback", lambda: self._error_print(traceback.format_exc()))
+            if context is None:
+                self._error_print("No emulator context; skipping debugger.")
+                raise SystemExit(99)
+            if domain == "CPU":
+                try:
+                    self._error_print("Entering debugger due to fatal error.")
+                    # Debugger commands are not themselves CPU execution.
+                    # Nested evalpc/loadfile calls establish their own domains.
+                    with self.error_domain("GENERAL"):
+                        debugger("", context)
+                except Exception as error:
+                    self._error_print(f"Debugger failed: {error}")
+            # A normal debugger return must not resume the failed operation.
+            self._error_print(f"Terminating with status {valid}")
+            raise SystemExit(valid)
+        finally:
+            self._reporting_error = False
 
     def lowbyte(self, invalue):
         invalue = int(invalue)
@@ -1747,10 +1828,8 @@ class microcpu:
     def getwordat(self, address):
         address = int(address)
         if address <= MAXMEMSP:
-            if address == MAXMEMSP:
-                self.raiseerror("220 Word access crosses segment boundary")
             address = self.data_address(address)
-        if address < 0 or address + 1 >= len(self.memspace):
+        if address < 0 or address >= len(self.memspace):
             self.raiseerror("220 Invalid Physical Address: %d, getwordat" % address)
         try:
             exgc_value = self.exgc.read_word(address)
@@ -1776,10 +1855,8 @@ class microcpu:
     def putwordat(self, address, value):
         address = int(address)
         if address <= MAXMEMSP:
-            if address == MAXMEMSP:
-                self.raiseerror("230 Word access crosses segment boundary")
             address = self.data_address(address)
-        if address < 0 or address + 1 >= len(self.memspace):
+        if address < 0 or address >= len(self.memspace):
             self.raiseerror("230 Invalid Physical Address: %d, putwordat" % address)
         try:
             if self.exgc.write_word(address, value):
@@ -1787,7 +1864,8 @@ class microcpu:
         except ValueError as error:
             self.raiseerror("620 %s" % error)
         self.insertbyte(address, self.lowbyte(value))
-        self.insertbyte(address + 1, self.highbyte(value))
+        self.insertbyte((address & 0xff0000) | ((address + 1) & 0xffff),
+                        self.highbyte(value))
 
     def reset_exgc(self):
         self.exgc.reset()
@@ -1839,7 +1917,7 @@ class microcpu:
         if sp >= len(self.hwstack):
             self.dumpstack(self.hwstack)
             self.raiseerror("260 MB Stack overflow, optPUSHI")
-        if (address+1 > MAXMEMSP):
+        if (address > MAXMEMSP):
             self.raiseerror("270 Invalid Address: %d, optPUSHI" % (address))
         self.hwstack[sp] = self.getwordat(address)
         self.hwstacksp += 1
@@ -1850,7 +1928,7 @@ class microcpu:
             self.dumpstack(self.hwstack)
             self.raiseerror("280 MB Stack overflow, optPUSHII")
         newaddress = self.getwordat(address)
-        if (newaddress+1 > MAXMEMSP):
+        if (newaddress > MAXMEMSP):
             self.raiseerror(
                 "010 Invalid Indirect Address: %d, optPUSHII" % (newaddress))
         self.hwstack[sp] = self.getwordat(newaddress)
@@ -1862,7 +1940,7 @@ class microcpu:
         self.StoreAcum(0, self.getwordat(newaddress))
 
     def optPUSHB(self, address):
-        # Like PUSHS, but a byte read is valid at offset 0xffff.
+        # Like PUSHS, but reads one byte instead of a word.
         newaddress = self.fetchStack(0)
         self.StoreAcum(0, self.getbyteat(newaddress))
 
@@ -1896,7 +1974,7 @@ class microcpu:
 
     def optPOPII(self, firstaddress):
         address = self.getwordat(firstaddress)
-        if (address+1 > MAXMEMSP):
+        if (address > MAXMEMSP):
             self.raiseerror(
                 "016 Invalid Indirect Address: %d, optPOPII" % (address))
         sp = self.hwstacksp
@@ -1972,7 +2050,7 @@ class microcpu:
         self.OverCarryTest(R2, R1, A1, 1)
 
     def optCMPII(self, address):
-        if address >= MAXMEMSP:
+        if address > MAXMEMSP:
             self.raiseerror(
                 "019 Invalid Address for CMP: %d, optCMPII" % (address))
         newaddress = self.getwordat(address)
@@ -1996,13 +2074,13 @@ class microcpu:
         self.StoreAcum(0, A1)
 
     def optADDI(self, address):
-        if address >= MAXMEMSP:
+        if address > MAXMEMSP:
             self.raiseerror("370 Invalid Address: %d, optADDI" % (address))
         newaddress = self.getwordat(address)
         self.optADD(newaddress)
 
     def optADDII(self, address):
-        if address >= MAXMEMSP:
+        if address > MAXMEMSP:
             self.raiseerror("380 Invalid Address: %d, optADDII" % (address))
         newaddress = self.getwordat(address)
         if (newaddress > MAXMEMSP):
@@ -2036,7 +2114,7 @@ class microcpu:
         self.StoreAcum(0, A1 & 0xffff )
 
     def optSUBII(self, address):
-        if address >= MAXMEMSP:
+        if address > MAXMEMSP:
             self.raiseerror("400 Invalid Address: %d, optSUBII" % (address))
         newaddress = self.getwordat(address)
         if (newaddress > MAXMEMSP):
@@ -2061,13 +2139,13 @@ class microcpu:
         self.StoreAcum(0, A1)
 
     def optORI(self, address):
-        if address >= MAXMEMSP:
+        if address > MAXMEMSP:
             self.raiseerror("420 Invalid Address: %d, optORI" % (address))
         newaddress = self.getwordat(address)
         self.optOR(newaddress)
 
     def optORII(self, address):
-        if address >= MAXMEMSP:
+        if address > MAXMEMSP:
             self.raiseerror("430 Invalid Address: %d, optORII" % (address))
         newaddress = self.getwordat(address)
         if (newaddress > MAXMEMSP):
@@ -2092,13 +2170,13 @@ class microcpu:
         self.StoreAcum(0, A1)
 
     def optANDI(self, address):
-        if address >= MAXMEMSP:
+        if address > MAXMEMSP:
             self.raiseerror("450 Invalid Address: %d, optANDI" % (address))
         newaddress = self.getwordat(address)
         self.optAND(newaddress)
 
     def optANDII(self, address):
-        if address >= MAXMEMSP:
+        if address > MAXMEMSP:
             self.raiseerror("460 Invalid Address: %d, optANDII" % (address))
         newaddress = self.getwordat(address)
         if (newaddress > MAXMEMSP):
@@ -2121,13 +2199,13 @@ class microcpu:
         self.StoreAcum(0, A1)
 
     def optXORI(self, address):
-        if address >= MAXMEMSP:
+        if address > MAXMEMSP:
             self.raiseerror("480 Invalid Address: %d, optORI" % (address))
         newaddress = self.getwordat(address)
         self.optXOR(newaddress)
 
     def optXORII(self, address):
-        if address >= MAXMEMSP:
+        if address > MAXMEMSP:
             self.raiseerror("490 Invalid Address: %d, optORII" % (address))
         newaddress = self.getwordat(address)
         if (newaddress > MAXMEMSP):
@@ -2135,35 +2213,35 @@ class microcpu:
         self.optXORI(newaddress)
 
     def optJMPZ(self, address):
-        if address >= MAXMEMSP:
+        if address > MAXMEMSP:
             self.raiseerror(
                 "031 Invalid Address for Jump: %d, optJMPZ" % (address))
         if ((self.flags & 0x1) != 0):
             self.pc = address
 
     def optJMPN(self, address):
-        if address >= MAXMEMSP:
+        if address > MAXMEMSP:
             self.raiseerror(
                 "032 Invalid Address for Jump: %d, optJMPN" % (address))
         if ((self.flags & 0x2) != 0):
             self.pc = address
 
     def optJMPC(self, address):
-        if address >= MAXMEMSP:
+        if address > MAXMEMSP:
             self.raiseerror(
                 "033 Invalid Address for Jump: %d, optJMPC" % (address))
         if ((self.flags & 0x4) != 0):
             self.pc = address
 
     def optJMPO(self, address):
-        if address >= MAXMEMSP:
+        if address > MAXMEMSP:
             self.raiseerror(
                 "034 Invalid Address for Jump: %d, optJMPO" % (address))
         if ((self.flags & 0x8) != 0):
             self.pc = address
 
     def optJMP(self, address):
-        if address >= MAXMEMSP:
+        if address > MAXMEMSP:
             self.raiseerror(
                 "035 Invalid Address for Jump: %d, optJMP" % (address))
         self.pc = address
@@ -2812,6 +2890,11 @@ class microcpu:
             self.optPUSH(-1)
 
     def evalpc(self, context, dosteps):
+        """Establish CPU diagnostics for either execution backend."""
+        with self.error_domain("CPU"):
+            return self._evalpc_dispatch(context, dosteps)
+
+    def _evalpc_dispatch(self, context, dosteps):
         """
         Main evaluate loop – dispatches to Python or C backend
         depending on context.Fast.
@@ -2916,7 +2999,7 @@ class microcpu:
                 trace_opcode = self.memspace[physical_pc]
                 trace_size = self.op_size[trace_opcode]
                 trace_argument = (
-                    self.getwordmem(physical_pc + 1) if trace_size == 3 else 0
+                    self.getwordmem(self.code_address(trace_pc + 1)) if trace_size == 3 else 0
                 )
                 trace_opname = (
                     OPTSYM[trace_opcode]
@@ -3048,6 +3131,15 @@ class microcpu:
 
     
     def _evalpc_py(self, context, dosteps):
+        # Scope diagnostic state to this invocation, including debugger nesting.
+        previous = getattr(self, "_fault_instruction", None)
+        self._fault_instruction = None
+        try:
+            return self._evalpc_py_loop(context, dosteps)
+        finally:
+            self._fault_instruction = previous
+
+    def _evalpc_py_loop(self, context, dosteps):
         global PrevPC
 
         pc = self.pc & 0xFFFF
@@ -3067,7 +3159,11 @@ class microcpu:
                 pc = self.pc & 0xffff
                 PrevPC = pc                
                 physical_pc = self.code_address(pc)
+                cs = physical_pc >> 16
+                data_segment = int(self.active_data_segment())
+                self._fault_instruction = (cs, pc, data_segment, None, None)
                 optcode = mem[physical_pc]
+                self._fault_instruction = (cs, pc, data_segment, int(optcode), None)
                 
                 func = op_func[optcode]
                 
@@ -3087,12 +3183,12 @@ class microcpu:
                 next_pc = (pc + size) & 0xffff
                 
                 if size == 3:
-                    if pc > 0xfffc:
-                        raiseerror("588 Instruction operand crosses CS boundary")
-                    argument = self.getwordmem(physical_pc + 1)
+                    argument = self.getwordmem(self.code_address(pc + 1))
                 else:
                     argument = 0
 
+                self._fault_instruction = (cs, pc, data_segment, int(optcode),
+                                           int(argument) if size == 3 else None)
                 self.pc = next_pc
                 self.prefix_just_set = False
                 if context.TraceTail is not None:
@@ -3115,12 +3211,17 @@ class microcpu:
                     })
                 if not self.prefix_just_set:
                     self.segment_override = None
+                self._fault_instruction = None
         else:
             for _ in range(dosteps):
                 pc = self.pc & 0xffff
                 PrevPC = pc                
                 physical_pc = self.code_address(pc)
+                cs = physical_pc >> 16
+                data_segment = int(self.active_data_segment())
+                self._fault_instruction = (cs, pc, data_segment, None, None)
                 optcode = mem[physical_pc]
+                self._fault_instruction = (cs, pc, data_segment, int(optcode), None)
                 
                 func = op_func[optcode]
                 
@@ -3140,12 +3241,12 @@ class microcpu:
                 next_pc = (pc + size) & 0xffff
                 
                 if size == 3:
-                    if pc > 0xfffc:
-                        raiseerror("588 Instruction operand crosses CS boundary")
-                    argument = self.getwordmem(physical_pc + 1)
+                    argument = self.getwordmem(self.code_address(pc + 1))
                 else:
                     argument = 0
 
+                self._fault_instruction = (cs, pc, data_segment, int(optcode),
+                                           int(argument) if size == 3 else None)
                 self.pc = next_pc
                 self.prefix_just_set = False
                 if context.TraceTail is not None:
@@ -3168,6 +3269,7 @@ class microcpu:
                     })
                 if not self.prefix_just_set:
                     self.segment_override = None
+                self._fault_instruction = None
         return 0
     
     
@@ -3603,12 +3705,10 @@ def DissAsm(start, length, CPU, skip_nops=False):
                 continue
         if str(optcode) in OPTDICT:
             if (OPTDICT[str(optcode)][2] == 3):
-                P1 = CPU.getwordmem(physical_i + 1)
-                # P1 is an instruction operand.  The two dereferences are
-                # merely debugger annotations, so do not make tracing fail
-                # when the value denotes the final byte of a data segment.
-                PI = CPU.getwordat(P1) if P1 < MAXMEMSP else 0
-                PII = CPU.getwordat(PI) if PI < MAXMEMSP else 0
+                P1 = CPU.getwordmem(CPU.physical_address(bank, i + 1))
+                # Debugger annotations use raw RAM, not MMIO transactions.
+                PI = CPU.getwordmem(CPU.data_address(P1))
+                PII = CPU.getwordmem(CPU.data_address(PI))
             else:
                 P1=PI=PII=0              # For Byte size commands, there are no labels.
         ZF = 1 if CPU.flags & 1 else 0
@@ -5474,6 +5574,14 @@ def assemble_auto_bank_function(transaction, CPU, context):
 
 def loadfile(filename, offset, CPU, LorgFlag, LocalID, context: AssemblerContext,
              source_line_map=None):
+    """Scope assembler diagnostics, including debugger loads and includes."""
+    with CPU.error_domain("ASSEMBLER"):
+        return _loadfile_impl(filename, offset, CPU, LorgFlag, LocalID, context,
+                              source_line_map=source_line_map)
+
+
+def _loadfile_impl(filename, offset, CPU, LorgFlag, LocalID, context: AssemblerContext,
+                   source_line_map=None):
     global FileLineData
 
     context.LoadDepth += 1
@@ -7479,7 +7587,7 @@ def debugger(passline, context: AssemblerContext):
                         StateCtrl = 0
 
                     if CPU.memspace[physical_pc] == PUSHCODE:
-                        PossAddress = CPU.getwordmem(physical_pc + 1)
+                        PossAddress = CPU.getwordmem(CPU.code_address(CPU.pc + 1))
                         if CPU.pc <= PossAddress <= CPU.pc + 12:
                             StateCtrl = 1
 
@@ -8273,6 +8381,12 @@ def save_readline_history(histfile):
 
 
 def assemble_input_files(files, CPU, context):
+    """Keep assembler classification active between individual file loads."""
+    with CPU.error_domain("ASSEMBLER"):
+        return _assemble_input_files_impl(files, CPU, context)
+
+
+def _assemble_input_files_impl(files, CPU, context):
     """Replay CPU24 source when final placement changes a jump encoding."""
     global FileLineData, UniqueID
 
