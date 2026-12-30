@@ -39,6 +39,7 @@ DEFAULT_SUITES=(
     core_base
     alu_group_a
     alu_group_b1
+    alu_group_b2
 )
 
 run_test()

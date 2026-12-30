@@ -547,8 +547,10 @@ module cpu_control (
     end
 
     // Derive stack prerequisites from the operand source rather
-    // than repeating them for every opcode. Group B sources are
-    // deliberately not supported until operand acquisition exists.
+    // than repeating them for every opcode.
+    //
+    // Stack, unary, immediate and indirect sources are supported.
+    // Double-indirect sources remain disabled until Group B.3.
     always_comb begin
         decoded_min_sp = 8'd0;
         decoded_source_supported = 1'b0;
@@ -570,13 +572,24 @@ module cpu_control (
                 decoded_source_supported = 1'b1;
             end
 
-            // Indirect and double-indirect addressing remain
-            // disabled until the dereference states are ready.
+            // Indirect ALU instructions require one existing
+            // stack entry and one additional memory dereference.
+            //
+            // TEMP1 initially contains the memory address and
+            // subsequently receives the final ALU operand.
 
-            SRC_INDIRECT, SRC_DOUBLE_INDIRECT: begin
+            SRC_INDIRECT: begin
                 decoded_min_sp = 8'd1;
+                decoded_source_supported = 1'b1;
             end
 
+            // Double-indirect addressing remains disabled
+            // until single-indirect addressing is verified.
+
+            SRC_DOUBLE_INDIRECT: begin
+                decoded_min_sp = 8'd1;
+            end
+            
             default: begin
             end
         endcase
@@ -861,22 +874,34 @@ module cpu_control (
                                 fault_code_d = FAULT_UNDERFLOW;
                                 state_d = STATE_FAULT;
 
-                            end else if (
-                                decoded_operand_source == SRC_IMMEDIATE
+                             end else if (
+                                decoded_operand_source == SRC_IMMEDIATE ||
+                                decoded_operand_source == SRC_INDIRECT
                             ) begin
 
-                                // Immediate addressing requires
-                                // no subsequent dereference.
+                                // Both addressing modes begin by
+                                // fetching a 16-bit word from CS:PC.
                                 //
-                                // Fetch the 16-bit operand from
-                                // CS:PC using the existing operand
-                                // acquisition states.
+                                // Immediate:
+                                //   The fetched word is the operand.
+                                //
+                                // Indirect:
+                                //   The fetched word is an address
+                                //   requiring one memory dereference.
 
-                                deref_remaining_d = 2'd0;
+                                case (decoded_operand_source)
+
+                                    SRC_INDIRECT:
+                                        deref_remaining_d = 2'd1;
+
+                                    default:
+                                        deref_remaining_d = 2'd0;
+
+                                endcase
+
                                 state_d = STATE_OPERAND_REQUEST;
 
                             end else begin
-
                                 // Stack and unary instructions
                                 // already have all their operands.
 
@@ -980,13 +1005,15 @@ module cpu_control (
                 //
                 // PUSH uses its dedicated stack execution state.
                 //
-                // Immediate ALU instructions proceed to the
-                // shared ALU execution state.
+                // Immediate ALU instructions proceed directly
+                // to the shared ALU execution state.
+                //
+                // Indirect ALU instructions proceed to the
+                // memory dereference states.
                 //
                 // The original opcode remains in IR throughout
                 // operand acquisition and execution.
                 // ============================================
-
                 STATE_OPERAND_RELEASE: begin
 
                     if (!mem_ready) begin
@@ -1002,15 +1029,25 @@ module cpu_control (
                             default: begin
 
                                 if (decoded_source_supported &&
-                                    decoded_operand_source ==
-                                        SRC_IMMEDIATE &&
-                                    decoded_writeback != WB_NONE) begin
+                                    decoded_writeback != WB_NONE &&
+                                    (decoded_operand_source == SRC_IMMEDIATE ||
+                                     decoded_operand_source == SRC_INDIRECT)) begin
 
-                                    // TEMP1 contains the final
-                                    // operand. No additional
-                                    // memory reads are needed.
+                                    // If dereferences remain, TEMP1
+                                    // contains a memory address.
+                                    //
+                                    // Otherwise, TEMP1 contains
+                                    // the final ALU operand.
 
-                                    state_d = STATE_EXEC_ALU;
+                                    if (deref_remaining_q != 2'd0) begin
+
+                                        state_d = STATE_DEREF_REQUEST;
+
+                                    end else begin
+
+                                        state_d = STATE_EXEC_ALU;
+
+                                    end
 
                                 end else begin
 
@@ -1026,7 +1063,135 @@ module cpu_control (
                     end
 
                 end
+                // ============================================
+                // DEREF_REQUEST
+                //
+                // TEMP1 contains a 16-bit memory address
+                // within the active data segment.
+                //
+                // Construct the complete 24-bit address by
+                // concatenating the 8-bit segment number
+                // with the 16-bit address in TEMP1.
+                //
+                // Unlike instruction operand acquisition,
+                // dereferencing does not advance PC.
+                // ============================================
 
+                STATE_DEREF_REQUEST: begin
+
+                    if (deref_remaining_q == 2'd0) begin
+
+                        // Entering this state without a pending
+                        // dereference indicates a controller
+                        // state sequencing error.
+
+                        fault_code_d = FAULT_STATE;
+                        state_d      = STATE_FAULT;
+
+                    end else begin
+
+                        mem_req  = 1'b1;
+                        mem_op   = MEM_READ16;
+                        mem_addr = {active_data_segment, temp1};
+
+                        state_d = STATE_DEREF_WAIT;
+
+                    end
+
+                end
+
+
+                // ============================================
+                // DEREF_WAIT
+                //
+                // Hold the memory request and address stable
+                // until the memory subsystem responds.
+                //
+                // On a successful response:
+                //
+                //     TEMP1 <- mem_dout
+                //     deref_remaining <- deref_remaining - 1
+                //
+                // Both changes occur on the same rising edge.
+                //
+                // TEMP1 may now contain either the final ALU
+                // operand or another address to dereference.
+                //
+                // Do not modify PC, stack or FLAGS here.
+                // ============================================
+
+                STATE_DEREF_WAIT: begin
+
+                    mem_req  = 1'b1;
+                    mem_op   = MEM_READ16;
+                    mem_addr = {active_data_segment, temp1};
+
+                    if (mem_ready) begin
+
+                        if (mem_error) begin
+
+                            // Do not capture invalid memory data
+                            // or decrement the counter.
+
+                            fault_code_d = FAULT_MEMORY;
+                            state_d      = STATE_FAULT;
+
+                        end else begin
+
+                            // Capture the word returned by
+                            // the memory subsystem.
+
+                            temp1_load = 1'b1;
+                            temp1_din  = mem_dout;
+
+                            // Count only successful memory
+                            // dereference transactions.
+
+                            deref_remaining_d =
+                                deref_remaining_q - 2'd1;
+
+                            state_d = STATE_DEREF_RELEASE;
+
+                        end
+
+                    end
+
+                end
+
+
+                // ============================================
+                // DEREF_RELEASE
+                //
+                // mem_req remains deasserted through its
+                // default combinational assignment.
+                //
+                // Wait for the memory subsystem to clear
+                // mem_ready before starting another request.
+                //
+                // If dereferences remain, TEMP1 contains
+                // the address of the next memory word.
+                //
+                // Otherwise, TEMP1 contains the final ALU
+                // operand and execution may proceed.
+                // ============================================
+
+                STATE_DEREF_RELEASE: begin
+
+                    if (!mem_ready) begin
+
+                        if (deref_remaining_q != 2'd0) begin
+
+                            state_d = STATE_DEREF_REQUEST;
+
+                        end else begin
+
+                            state_d = STATE_EXEC_ALU;
+
+                        end
+
+                    end
+
+                end
                 // ============================================
                 // EXEC_PUSH
                 //
